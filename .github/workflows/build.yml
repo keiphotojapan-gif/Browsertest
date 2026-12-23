@@ -7,12 +7,17 @@ on:
       - '.github/workflows/build.yml'
       - 'scripts/upgrade_safari_31.py'
       - 'scripts/upgrade_safari_35.py'
+      - 'scripts/upgrade_safari_36.py'
 permissions:
   contents: read
 jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
     steps:
       - uses: actions/checkout@v4
       - name: Extract source
@@ -23,6 +28,13 @@ jobs:
         run: python3 scripts/upgrade_safari_31.py project
       - name: Apply Safari 3.5 migration
         run: python3 scripts/upgrade_safari_35.py project
+      - name: Apply Safari 3.6 migration
+        run: |
+          if [ '${{ matrix.engine }}' = 'webkit' ]; then
+            python3 scripts/upgrade_safari_36.py project --webkit
+          else
+            python3 scripts/upgrade_safari_36.py project
+          fi
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -39,6 +51,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: GlassBrowser-3.5-debug
+          name: GlassBrowser-3.6-${{ matrix.engine }}-debug
           path: project/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
