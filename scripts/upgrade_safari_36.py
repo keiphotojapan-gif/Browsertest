@@ -512,6 +512,8 @@ fun WpeLiveContent(
     g=root/"app/build.gradle.kts"
     s=g.read_text(encoding="utf-8")
     s=rep(s,'applicationId = "com.aistudio.glassbrowser.kxmpzq"','applicationId = "com.aistudio.glassbrowser.kxmpzq.webkit"')
+    s=rep(s,"minSdk = 24","minSdk = 31")
+    s=rep(s,"  compileOptions {","  packaging {\n    jniLibs { useLegacyPackaging = true }\n  }\n  compileOptions {")
     s=rep(s,"dependencies {\n", 'dependencies {\n  implementation("org.wpewebkit.wpeview:wpeview:0.3.3")\n')
     g.write_text(s,encoding="utf-8")
     manifest=root/"app/src/main/AndroidManifest.xml"
