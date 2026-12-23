@@ -520,6 +520,14 @@ fun WpeLiveContent(
     s=manifest.read_text(encoding="utf-8")
     s=rep(s,"    <application\n","    <application\n        android:name=\"org.wpewebkit.WPEApplication\"\n")
     manifest.write_text(s,encoding="utf-8")
+    # Robolectric host tests exercise resources and the legacy WebView pool, not
+    # WPE native runtime. The production manifest still initializes WPEApplication.
+    # Preserve every existing test and assertion.
+    for test_name in ("ExampleRobolectricTest.kt", "TabWebViewPoolTest.kt"):
+        test=root/"app/src/test/java/com/example"/test_name
+        code=test.read_text(encoding="utf-8")
+        code=rep(code,"@Config(sdk = [36])","@Config(sdk = [36], application = android.app.Application::class)")
+        test.write_text(code,encoding="utf-8")
     strings=root/"app/src/main/res/values/strings.xml"
     s=strings.read_text(encoding="utf-8")
     import re
