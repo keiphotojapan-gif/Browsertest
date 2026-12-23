@@ -17,6 +17,7 @@ on:
       - 'scripts/prepare_webkit.py'
       - 'scripts/stabilize_webkit.py'
       - 'scripts/optimize_webkit.py'
+      - 'scripts/restructure_webkit.py'
 permissions:
   contents: read
 jobs:
@@ -34,6 +35,7 @@ jobs:
           python3 scripts/prepare_webkit.py project
           python3 scripts/stabilize_webkit.py project
           python3 scripts/optimize_webkit.py project
+          python3 scripts/restructure_webkit.py project
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -50,6 +52,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: GlassBrowser-3.9-webkit-${{ inputs.abi || 'arm64-v8a' }}-release
+          name: GlassBrowser-4.0-webkit-${{ inputs.abi || 'arm64-v8a' }}-release
           path: project/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
