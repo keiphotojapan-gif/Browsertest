@@ -16,6 +16,7 @@ on:
       - 'scripts/upgrade_safari_36.py'
       - 'scripts/prepare_webkit.py'
       - 'scripts/stabilize_webkit.py'
+      - 'scripts/optimize_webkit.py'
 permissions:
   contents: read
 jobs:
@@ -32,6 +33,7 @@ jobs:
         run: |
           python3 scripts/prepare_webkit.py project
           python3 scripts/stabilize_webkit.py project
+          python3 scripts/optimize_webkit.py project
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -44,10 +46,10 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       - name: Build APK
         working-directory: project
-        run: bash gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest -PglassAbi=${{ inputs.abi || 'arm64-v8a' }}
+        run: bash gradlew --no-daemon :app:testDebugUnitTest :app:assembleRelease :app:assembleDebugAndroidTest -PglassPreviewSigning=true -PglassAbi=${{ inputs.abi || 'arm64-v8a' }}
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: GlassBrowser-3.8-webkit-${{ inputs.abi || 'arm64-v8a' }}-debug
-          path: project/app/build/outputs/apk/debug/app-debug.apk
+          name: GlassBrowser-3.9-webkit-${{ inputs.abi || 'arm64-v8a' }}-release
+          path: project/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
