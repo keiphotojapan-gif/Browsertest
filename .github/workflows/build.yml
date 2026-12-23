@@ -1,6 +1,12 @@
 name: Build GlassBrowser APK
 on:
   workflow_dispatch:
+    inputs:
+      abi:
+        description: Android CPU architecture
+        type: choice
+        options: [arm64-v8a, x86_64]
+        default: arm64-v8a
   push:
     paths:
       - 'GlassBrowser_3.0_Safari_source.zip'
@@ -8,33 +14,21 @@ on:
       - 'scripts/upgrade_safari_31.py'
       - 'scripts/upgrade_safari_35.py'
       - 'scripts/upgrade_safari_36.py'
+      - 'scripts/prepare_webkit.py'
 permissions:
   contents: read
 jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 35
-    strategy:
-      fail-fast: false
-      matrix:
-        engine: [chromium, webkit]
     steps:
       - uses: actions/checkout@v4
       - name: Extract source
         run: |
           unzip -q GlassBrowser_3.0_Safari_source.zip -d project
           test -f project/gradlew
-      - name: Apply Safari 3.2 source migration
-        run: python3 scripts/upgrade_safari_31.py project
-      - name: Apply Safari 3.5 migration
-        run: python3 scripts/upgrade_safari_35.py project
-      - name: Apply Safari 3.6 migration
-        run: |
-          if [ '${{ matrix.engine }}' = 'webkit' ]; then
-            python3 scripts/upgrade_safari_36.py project --webkit
-          else
-            python3 scripts/upgrade_safari_36.py project
-          fi
+      - name: Prepare WebKit-only source
+        run: python3 scripts/prepare_webkit.py project
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -47,10 +41,10 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       - name: Build APK
         working-directory: project
-        run: bash gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug
+        run: bash gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug -PglassAbi=${{ inputs.abi || 'arm64-v8a' }}
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: GlassBrowser-3.6-${{ matrix.engine }}-debug
+          name: GlassBrowser-3.7-webkit-${{ inputs.abi || 'arm64-v8a' }}-debug
           path: project/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
