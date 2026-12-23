@@ -4,6 +4,7 @@ Pinned to WPE Android 0.3.3. Does not change the native ABI, renderer shaders,
 layout, typography, icons or animation specifications.
 """
 from pathlib import Path
+import re
 import sys
 
 root=Path(sys.argv[1]).resolve()
@@ -236,8 +237,9 @@ for scope in (root/"app/src/main/java",root/"app/src/test/java",root/"app/src/an
         t=s
         for old,new in moves.items():
             t=t.replace("com.example.data."+old[:-3],"com.example.engine."+new[:-3])
-        t=t.replace("WebViewController()", "WebKitPageController()")
-        t=t.replace("controller: WebViewController", "controller: WebKitPageController")
+        # Rename every reference, including parameter annotations such as
+        # webViewController: WebViewController in PageViewport.kt.
+        t=re.sub(r"\bWebViewController\b", "WebKitPageController", t)
         if t!=s: p.write_text(t,encoding="utf-8")
         
 p=base/"ui/BrowserViewModel.kt"
@@ -534,4 +536,9 @@ s=g.read_text(encoding="utf-8")
 s=rep(s,"versionCode = 12","versionCode = 13")
 s=rep(s,'versionName = "3.9-webkit"','versionName = "4.0-webkit"')
 g.write_text(s,encoding="utf-8")
+# Catch incomplete controller renames before running the Kotlin compiler.
+for scope in (root/"app/src/main/java", root/"app/src/test/java", root/"app/src/androidTest/java"):
+    for p in scope.rglob("*.kt"):
+        if re.search(r"\bWebViewController\b", p.read_text(encoding="utf-8")):
+            raise RuntimeError(f"Obsolete controller reference: {p}")
 print("GlassBrowser 4.0: separated runtime, session, page and chrome.")
