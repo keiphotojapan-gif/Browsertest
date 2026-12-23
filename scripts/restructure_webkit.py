@@ -878,3 +878,100 @@ s=rep(s,"versionCode = 13","versionCode = 14")
 s=rep(s,'versionName = "4.0-webkit"','versionName = "4.1-webkit"')
 g.write_text(s,encoding="utf-8")
 print("GlassBrowser 4.1: auxiliary asset staging and independent ANR diagnostics.")
+
+
+# 4.2: respond to the actual 4.1 emulator logs. The load-finished event
+# and title notification are independent upstream signals. Do not interpret
+# absence of a title at that instant as a broken WebKit engine.
+s=read("diagnostics/WebKitProbeActivity.kt")
+s=rep(s,"import kotlinx.coroutines.launch","import kotlinx.coroutines.launch\nimport kotlinx.coroutines.delay\nimport kotlinx.coroutines.withTimeoutOrNull")
+s=rep(s,"    private var page: WPEView? = null","    private var page: WPEView? = null\n    private var requested = false\n    private var finished = false")
+a=s.index("                    override fun onViewReady(view: WPEView) {")
+b=s.index("\n                })",a)
+s=s[:a]+r'''                    override fun onViewReady(view: WPEView) {
+                        if (page !== view || requested) return
+                        requested = true
+                        lifecycleScope.launch {
+                            val ready = withTimeoutOrNull(8000L) {
+                                while (page === view && !surfaceReady(view)) delay(32L)
+                                page === view && surfaceReady(view)
+                            } == true
+                            if (page !== view) return@launch
+                            if (!ready) {
+                                report("SURFACE_TIMEOUT")
+                                return@launch
+                            }
+                            report("LOADING")
+                            view.loadHtml("<html><head><title>GlassProbe</title></head><body><p id='proof'>WebKit OK</p></body></html>", "https://example.com/")
+                            delay(30000L)
+                            if (page === view && !finished) report("LOAD_TIMEOUT")
+                        }
+                    }
+                    override fun onPageStarted(view: WPEView, pageUrl: String) {
+                        if (page === view) android.util.Log.i("GlassProbe", "onPageStarted")
+                    }
+                    override fun onPageFinished(view: WPEView, pageUrl: String) {
+                        if (page !== view || finished || !requested) return
+                        finished = true
+                        android.util.Log.i("GlassProbe", "onPageFinished: title=" + view.title + " progress=" + view.progress)
+                        report("VERIFYING")
+                        lifecycleScope.launch {
+                            // Let the load callback unwind before calling into WebKit.
+                            delay(150L)
+                            if (page !== view) return@launch
+                            view.evaluateJavascript("document.getElementById('proof')?.textContent") { value ->
+                                if (page === view) {
+                                    android.util.Log.i("GlassProbe", "DOM verification result=" + value)
+                                    report(if (value?.contains("WebKit OK") == true) "OK" else "JS_FAILED")
+                                }
+                            }
+                            delay(10000L)
+                            if (page === view && probeResult == "VERIFYING") report("JS_TIMEOUT")
+                        }
+                    }'''+s[b:]
+s=rep(s,"    override fun onDestroy() {",'''    private fun surfaceReady(view: android.view.View): Boolean {
+        if (view is android.view.SurfaceView) return view.isAttachedToWindow &&
+            view.width > 0 && view.height > 0 && view.holder.surface.isValid
+        if (view is ViewGroup) for (i in 0 until view.childCount) {
+            if (surfaceReady(view.getChildAt(i))) return true
+        }
+        return false
+    }
+
+    override fun onDestroy() {''')
+write("diagnostics/WebKitProbeActivity.kt",s)
+# Upstream scanner executable is absent in the packaged Android build; the
+# log shows repeated unsuccessful spawn attempts. Limit this workaround to
+# the WPE WebProcess, which already falls back to in-process scanning.
+# Preserve all media codecs; this is not a memory optimization guarantee.
+s=read("engine/EngineRuntime.kt")
+s=rep(s,'            loadUpstreamLibraries(context)\n        }\n    }\n\n    suspend fun prepare', '''            if (name.startsWith("WPEWebProcess")) {
+                runCatching {
+                    android.system.Os.setenv("GST_REGISTRY_FORK", "no", true)
+                }.onFailure { Log.w("GlassStartup", "Cannot configure GStreamer registry scanning", it) }
+            }
+            loadUpstreamLibraries(context)
+        }
+    }
+
+    suspend fun prepare''')
+write("engine/EngineRuntime.kt",s)
+
+test=root/"app/src/androidTest/java/com/example/BareWebKitSmokeTest.kt"
+s=test.read_text(encoding="utf-8")
+s=rep(s,'setOf("PREPARING", "LOADING")','setOf("PREPARING", "LOADING", "VERIFYING")')
+test.write_text(s,encoding="utf-8")
+
+# Keep the full test's DOM check, rather than waiting on a title notification.
+# It still must prove successful native JavaScript execution.
+test=root/"app/src/androidTest/java/com/example/WebKitStartupSmokeTest.kt"
+s=test.read_text(encoding="utf-8")
+s=rep(s,'loaded = webKit(compose.activity.window.decorView)?.title == "GlassSmoke"','loaded = webKit(compose.activity.window.decorView)?.progress == 100')
+s=rep(s,'assertTrue("Native WebKit page was not rendered", ok.get())','assertTrue("Native WebKit DOM verification failed", ok.get())')
+test.write_text(s,encoding="utf-8")
+g=root/"app/build.gradle.kts"
+s=g.read_text(encoding="utf-8")
+s=rep(s,"versionCode = 14","versionCode = 15")
+s=rep(s,'versionName = "4.1-webkit"','versionName = "4.2-webkit"')
+g.write_text(s,encoding="utf-8")
+print("GlassBrowser 4.2: surface-ready probe and Android GStreamer scanner workaround.")
