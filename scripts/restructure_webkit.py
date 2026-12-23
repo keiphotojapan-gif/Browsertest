@@ -542,3 +542,339 @@ for scope in (root/"app/src/main/java", root/"app/src/test/java", root/"app/src/
         if re.search(r"\bWebViewController\b", p.read_text(encoding="utf-8")):
             raise RuntimeError(f"Obsolete controller reference: {p}")
 print("GlassBrowser 4.0: separated runtime, session, page and chrome.")
+
+
+# 4.1: stage auxiliary-process files before the first WebKit context. The
+# upstream v0.3.3 WebProcessService and NetworkProcessService synchronously
+# extract these same assets inside Service.onCreate(). Keep codecs and all
+# original features. Leave the official fallback intact when staging fails.
+s=read("engine/WpeStartupAssets.kt")
+a=s.index("            val version = WKVersions.versionedAssets(\"ui_process\")")
+b=s.index("\n        }\n    }\n\n    private fun copyTree",a)
+s=s[:a]+'''            val uiVersion = WKVersions.versionedAssets("ui_process")
+            if (ServiceUtils.needAssets(app, uiVersion)) {
+                copyTree(app.assets, abiSource(app.assets, "injected-bundles"),
+                    File(app.filesDir, "injected-bundles"))
+                copyTree(app.assets, "mime", File(app.filesDir, "mime"))
+                complete(app, uiVersion)
+            }
+            // The service performs these extractions on its main looper.
+            // Mark only fully successful copies as prepared.
+            stageOptional(app, "web_process") {
+                copyTree(app.assets, abiSource(app.assets, "gstreamer-1.0"),
+                    File(app.filesDir, "gstreamer-1.0"))
+                copyTree(app.assets, "fontconfig/fonts.conf",
+                    File(app.filesDir, "fontconfig/fonts.conf"))
+            }
+            stageOptional(app, "network_process") {
+                copyTree(app.assets, abiSource(app.assets, "gio"), File(app.filesDir, "gio"))
+            }'''+s[b:]
+s=rep(s,"    private fun copyTree(assets: AssetManager, source: String, target: File) {",'''    private fun abiSource(assets: AssetManager, path: String): String =
+        Build.SUPPORTED_ABIS.asSequence().map { "$path/$it" }
+            .firstOrNull { assets.list(it)?.isNotEmpty() == true }
+            ?: throw IOException("No assets for current ABI: $path")
+
+    private fun complete(app: Context, version: String) {
+        ServiceUtils.saveAssetsVersion(app, version)
+        if (ServiceUtils.needAssets(app, version)) throw IOException("Asset marker could not be saved")
+    }
+
+    private fun stageOptional(app: Context, component: String, copy: () -> Unit) {
+        val version = WKVersions.versionedAssets(component)
+        if (!ServiceUtils.needAssets(app, version)) return
+        try {
+            copy()
+            complete(app, version)
+            android.util.Log.i("GlassStartup", "Prepared " + component)
+        } catch (e: IOException) {
+            android.util.Log.w("GlassStartup", "Using upstream asset fallback for " + component, e)
+        }
+    }
+
+    private fun copyTree(assets: AssetManager, source: String, target: File) {''')
+write("engine/WpeStartupAssets.kt",s)
+
+# Persist the stall stack outside the main looper, including a timestamp.
+# No automatic transmission; a separate diagnostic process can read it
+# even when the normal browser is stuck.
+s=read("engine/UiResponsivenessMonitor.kt")
+s=rep(s,"class UiResponsivenessMonitor {","class UiResponsivenessMonitor(private val context: android.content.Context) {")
+needle='                Log.w("GlassWatchdog", "Main loop unresponsive for " + (now - sent) + " ms\\n" + stack)'
+s=rep(s,needle,r'''                val report = "Time: " + java.util.Date() + "\nMain loop stalled for " +
+                    (now - sent) + " ms\n" + stack
+                Log.w("GlassWatchdog", report)
+                runCatching {
+                    val file = android.util.AtomicFile(java.io.File(context.noBackupFilesDir, "glass-ui-stall.txt"))
+                    val stream = file.startWrite()
+                    try {
+                        stream.write(report.toByteArray(Charsets.UTF_8))
+                        file.finishWrite(stream)
+                    } catch (e: Exception) {
+                        file.failWrite(stream)
+                    }
+                }''')
+write("engine/UiResponsivenessMonitor.kt",s)
+s=read("MainActivity.kt")
+s=rep(s,"private val uiMonitor = com.example.engine.UiResponsivenessMonitor()",
+        "private val uiMonitor by lazy { com.example.engine.UiResponsivenessMonitor(applicationContext) }")
+s=rep(s,"    override fun onCreate(savedInstanceState: Bundle?) {",
+        "    override fun onCreate(savedInstanceState: Bundle?) {\n        uiMonitor.start()")
+write("MainActivity.kt",s)
+
+# Diagnostic activity runs in :diagnostics, with no WPE or Compose dependency
+# and no access to page snapshots or browser database. The user can review
+# the OS trace before choosing to copy or share it.
+write("diagnostics/DiagnosticsActivity.kt",r'''package com.example.diagnostics
+
+import android.app.ActivityManager
+import android.app.ApplicationExitInfo
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Intent
+import android.os.Bundle
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import androidx.activity.ComponentActivity
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+class DiagnosticsActivity : ComponentActivity() {
+    private var report = ""
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(24, 24, 24, 24)
+        }
+        val body = TextView(this).apply {
+            text = "診断情報を読み込んでいます"
+            textSize = 13f
+            setTextIsSelectable(true)
+        }
+        fun button(label: String, action: () -> Unit) = Button(this).apply {
+            text = label
+            setOnClickListener { action() }
+        }
+        val copy = button("診断情報をコピー") {
+            getSystemService(ClipboardManager::class.java)
+                ?.setPrimaryClip(ClipData.newPlainText("GlassBrowser diagnostic", report))
+        }.apply { isEnabled = false }
+        val share = button("診断情報を共有") {
+            startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, report)
+            }, "診断情報を共有"))
+        }.apply { isEnabled = false }
+        val refresh = button("再読み込み") {
+            lifecycleScope.launch {
+                val result = withContext(Dispatchers.IO) { collectReport() }
+                report = result
+                body.text = result
+                copy.isEnabled = true
+                share.isEnabled = true
+            }
+        }
+        content.addView(TextView(this).apply {
+            text = "GlassBrowser 応答停止診断"
+            textSize = 20f
+        })
+        content.addView(TextView(this).apply {
+            text = "端末内の診断情報です。共有前に内容を確認してください。"
+            textSize = 13f
+        })
+        content.addView(copy)
+        content.addView(share)
+        content.addView(refresh)
+        content.addView(button("WebKit単体テスト（ガラスなし）") {
+            startActivity(Intent(this, WebKitProbeActivity::class.java))
+        })
+        content.addView(ScrollView(this).apply { addView(body) },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        setContentView(content)
+        refresh.performClick()
+    }
+
+    private fun collectReport(): String = buildString {
+        append("GlassBrowser 4.1 diagnostic\n")
+        append("Android API ").append(android.os.Build.VERSION.SDK_INT)
+            .append(" / ").append(android.os.Build.MANUFACTURER).append(" ")
+            .append(android.os.Build.MODEL).append('\n')
+        val stall = File(noBackupFilesDir, "glass-ui-stall.txt")
+        if (stall.isFile) {
+            append("\n--- Last main-loop stall ---\n")
+            append(runCatching { stall.readText().take(24000) }.getOrElse { it.javaClass.simpleName })
+            append('\n')
+        }
+        val manager = getSystemService(ActivityManager::class.java)
+        val failures = runCatching {
+            manager?.getHistoricalProcessExitReasons(null, 0, 16).orEmpty()
+        }.getOrDefault(emptyList()).filter {
+            it.reason in setOf(ApplicationExitInfo.REASON_ANR, ApplicationExitInfo.REASON_CRASH,
+                ApplicationExitInfo.REASON_CRASH_NATIVE, ApplicationExitInfo.REASON_LOW_MEMORY,
+                ApplicationExitInfo.REASON_INITIALIZATION_FAILURE)
+        }.take(4)
+        if (failures.isEmpty() && !stall.isFile) append("\n応答停止・異常終了の記録はありません。")
+        for ((index, entry) in failures.withIndex()) {
+            append("\n--- Exit ---\n")
+            append(java.util.Date(entry.timestamp)).append('\n')
+            append("process=").append(entry.processName)
+            append(" reason=").append(entry.reason).append(" status=").append(entry.status)
+            append(" pss=").append(entry.pss).append(" KB\n")
+            if (index == 0) {
+                runCatching {
+                    entry.traceInputStream?.use { input ->
+                        val buffer = ByteArray(64 * 1024)
+                        var total = 0
+                        while (total < buffer.size) {
+                            val n = input.read(buffer, total, buffer.size - total)
+                            if (n <= 0) break
+                            total += n
+                        }
+                        append(String(buffer, 0, total, Charsets.UTF_8))
+                        if (total == buffer.size) append("\n[trace truncated]")
+                    }
+                }
+            }
+            append('\n')
+        }
+    }
+}
+''')
+
+# The bare probe is deliberately independent of all browser chrome, the
+# persistent tab store, and PixelCopy. It uses the pinned upstream WPEView.
+write("diagnostics/WebKitProbeActivity.kt",r'''package com.example.diagnostics
+
+import android.os.Bundle
+import android.view.ViewGroup
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.activity.ComponentActivity
+import androidx.lifecycle.lifecycleScope
+import com.example.engine.EngineRuntime
+import com.example.engine.StartupDiagnostics
+import com.example.engine.UiResponsivenessMonitor
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+import org.wpewebkit.wpeview.WPEView
+import org.wpewebkit.wpeview.WPEViewClient
+
+class WebKitProbeActivity : ComponentActivity() {
+    @Volatile var probeResult = "PREPARING"
+        private set
+    private var page: WPEView? = null
+    private val monitor by lazy { UiResponsivenessMonitor(applicationContext) }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        monitor.start()
+        super.onCreate(savedInstanceState)
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val status = TextView(this).apply { text = "WebKit単体テスト：準備中"; setPadding(16,16,16,16) }
+        root.addView(status)
+        setContentView(root)
+        fun report(result: String) {
+            probeResult = result
+            status.text = "WebKit単体テスト：$result"
+            android.util.Log.i("GlassProbe", result)
+        }
+        lifecycleScope.launch {
+            try {
+                EngineRuntime.prepare(this@WebKitProbeActivity)
+                StartupDiagnostics.mark(this@WebKitProbeActivity, "単体テスト・ビュー生成")
+                val view = WPEView(this@WebKitProbeActivity)
+                page = view
+                view.setWPEViewClient(object : WPEViewClient() {
+                    override fun onViewReady(view: WPEView) {
+                        if (page !== view) return
+                        report("LOADING")
+                        view.loadHtml("<html><head><title>GlassProbe</title></head><body><p id='proof'>WebKit OK</p></body></html>", "https://example.com/")
+                    }
+                    override fun onPageFinished(view: WPEView, pageUrl: String) {
+                        if (page !== view || view.title != "GlassProbe") return
+                        view.evaluateJavascript("document.getElementById('proof').textContent") { value ->
+                            if (page === view) report(if (value?.contains("WebKit OK") == true) "OK" else "JS_FAILED")
+                        }
+                    }
+                })
+                root.addView(view, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                report("FAILED: " + e.javaClass.simpleName)
+            } catch (e: LinkageError) {
+                report("FAILED: " + e.javaClass.simpleName)
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        monitor.stop()
+        val view = page
+        page = null
+        if (view != null) {
+            runCatching {
+                (view.parent as? ViewGroup)?.removeView(view)
+                view.destroy()
+            }
+        }
+        super.onDestroy()
+    }
+}
+''')
+manifest=root/"app/src/main/AndroidManifest.xml"
+s=manifest.read_text(encoding="utf-8")
+s=rep(s,"    </application>",'''        <activity
+            android:name=".diagnostics.DiagnosticsActivity"
+            android:exported="true"
+            android:process=":diagnostics"
+            android:label="GlassBrowser 診断">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <activity android:name=".diagnostics.WebKitProbeActivity" android:exported="false" />
+    </application>''')
+manifest.write_text(s,encoding="utf-8")
+
+# Independently test the engine with no Compose, glass or network. Run this
+# in a separate instrumentation invocation from the full browser test.
+test=root/"app/src/androidTest/java/com/example/BareWebKitSmokeTest.kt"
+test.write_text('''package com.example
+
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.example.diagnostics.WebKitProbeActivity
+import org.junit.Assert.assertEquals
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class BareWebKitSmokeTest {
+    @Test fun localHtmlAndJavascript() {
+        ActivityScenario.launch(WebKitProbeActivity::class.java).use { scenario ->
+            lateinit var probe: WebKitProbeActivity
+            scenario.onActivity { probe = it }
+            val deadline = android.os.SystemClock.elapsedRealtime() + 60_000L
+            while (probe.probeResult in setOf("PREPARING", "LOADING") &&
+                android.os.SystemClock.elapsedRealtime() < deadline) {
+                Thread.sleep(200)
+            }
+            assertEquals("Bare WPE did not finish", "OK", probe.probeResult)
+        }
+    }
+}
+''',encoding="utf-8")
+g=root/"app/build.gradle.kts"
+s=g.read_text(encoding="utf-8")
+s=rep(s,"versionCode = 13","versionCode = 14")
+s=rep(s,'versionName = "4.0-webkit"','versionName = "4.1-webkit"')
+g.write_text(s,encoding="utf-8")
+print("GlassBrowser 4.1: auxiliary asset staging and independent ANR diagnostics.")
