@@ -8,10 +8,13 @@ on:
       - 'GlassBrowser_3.0_Safari_source.zip'
 permissions:
   contents: read
+concurrency:
+  group: webkit-smoke-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   smoke:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
       - name: Prepare WebKit project
@@ -37,24 +40,40 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - name: Run Android startup and rendering test
+        timeout-minutes: 25
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
           target: google_apis
           arch: x86_64
           ram-size: 3072M
+          emulator-boot-timeout: 300
           disable-animations: false
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
-          script: |
-            adb logcat -c
-            cd project
-            bash gradlew --no-daemon :app:connectedDebugAndroidTest -PglassAbi=x86_64 -Pandroid.testInstrumentationRunnerArguments.class=com.example.WebKitStartupSmokeTest
-      - name: Capture device diagnostics
+          # Collect diagnostics before the emulator runner tears down the device.
+          # One shell command keeps the working directory, exit status and trap intact.
+          script: >-
+            bash -c '
+            set -e;
+            mkdir -p "$GITHUB_WORKSPACE/diagnostics";
+            collect() {
+              timeout 20s adb logcat -d -v threadtime > "$GITHUB_WORKSPACE/diagnostics/logcat.txt" 2>&1 || true;
+              timeout 20s adb shell dumpsys activity exit-info com.aistudio.glassbrowser.kxmpzq.webkit > "$GITHUB_WORKSPACE/diagnostics/exit-info.txt" 2>&1 || true;
+            };
+            trap collect EXIT;
+            timeout 15s adb logcat -c;
+            cd "$GITHUB_WORKSPACE/project";
+            timeout --kill-after=15s 15m bash gradlew --no-daemon :app:connectedDebugAndroidTest -PglassAbi=x86_64 -Pandroid.testInstrumentationRunnerArguments.class=com.example.WebKitStartupSmokeTest
+            '
+      - name: Record runner status
         if: always()
+        timeout-minutes: 1
         run: |
           mkdir -p diagnostics
-          adb logcat -d -v threadtime > diagnostics/logcat.txt || true
-          adb shell dumpsys activity exit-info com.aistudio.glassbrowser.kxmpzq.webkit > diagnostics/exit-info.txt || true
+          timeout 10s adb devices -l > diagnostics/adb-devices.txt 2>&1 || true
+          if [ ! -s diagnostics/logcat.txt ]; then
+            echo 'Device log unavailable; emulator may have failed before the test script started.' > diagnostics/logcat.txt
+          fi
       - name: Upload test results
         uses: actions/upload-artifact@v4
         if: always()
