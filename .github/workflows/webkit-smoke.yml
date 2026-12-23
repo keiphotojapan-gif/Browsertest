@@ -1,0 +1,66 @@
+name: WebKit device smoke test
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'scripts/**'
+      - '.github/workflows/webkit-smoke.yml'
+      - 'GlassBrowser_3.0_Safari_source.zip'
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare WebKit project
+        run: |
+          unzip -q GlassBrowser_3.0_Safari_source.zip -d project
+          python3 scripts/prepare_webkit.py project
+          python3 scripts/stabilize_webkit.py project
+          python3 scripts/optimize_webkit.py project
+          python3 scripts/restructure_webkit.py project
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools'
+      - name: Install compile SDK
+        run: sdkmanager 'platforms;android-37.0' 'build-tools;36.0.0' 'platform-tools'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Run Android startup and rendering test
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          ram-size: 3072M
+          disable-animations: false
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          script: |
+            adb logcat -c
+            cd project
+            bash gradlew --no-daemon :app:connectedDebugAndroidTest -PglassAbi=x86_64 -Pandroid.testInstrumentationRunnerArguments.class=com.example.WebKitStartupSmokeTest
+      - name: Capture device diagnostics
+        if: always()
+        run: |
+          mkdir -p diagnostics
+          adb logcat -d -v threadtime > diagnostics/logcat.txt || true
+          adb shell dumpsys activity exit-info com.aistudio.glassbrowser.kxmpzq.webkit > diagnostics/exit-info.txt || true
+      - name: Upload test results
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: WebKit-device-diagnostics
+          path: |
+            diagnostics/
+            project/app/build/reports/androidTests/
+            project/app/build/outputs/androidTest-results/
