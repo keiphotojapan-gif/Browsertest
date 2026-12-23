@@ -17,6 +17,8 @@ jobs:
         run: |
           unzip -q GlassBrowser_3.0_Safari_source.zip -d project
           test -f project/gradlew
+      - name: Apply Safari 3.1 source migration
+        run: python3 scripts/upgrade_safari_31.py project
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -33,6 +35,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: GlassBrowser-3.0-debug
+          name: GlassBrowser-3.1-debug
           path: project/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
