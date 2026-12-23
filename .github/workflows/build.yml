@@ -5,6 +5,7 @@ on:
     paths:
       - 'GlassBrowser_3.0_Safari_source.zip'
       - '.github/workflows/build.yml'
+      - 'scripts/upgrade_safari_31.py'
 permissions:
   contents: read
 jobs:
@@ -17,7 +18,7 @@ jobs:
         run: |
           unzip -q GlassBrowser_3.0_Safari_source.zip -d project
           test -f project/gradlew
-      - name: Apply Safari 3.1 source migration
+      - name: Apply Safari 3.2 source migration
         run: python3 scripts/upgrade_safari_31.py project
       - uses: actions/setup-java@v4
         with:
@@ -31,10 +32,10 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       - name: Build APK
         working-directory: project
-        run: bash gradlew --no-daemon :app:assembleDebug
+        run: bash gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: GlassBrowser-3.1-debug
+          name: GlassBrowser-3.2-debug
           path: project/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
