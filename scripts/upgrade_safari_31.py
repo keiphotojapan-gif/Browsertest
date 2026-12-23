@@ -22,12 +22,11 @@ def screen(s):
     s=replace(s, 'import com.example.ui.components.AddressBarSearchOverlay', 'import com.example.ui.components.CompactSafariMenu\nimport com.example.ui.components.AddressBarSearchOverlay')
     s=replace(s, 'import android.content.pm.PackageManager', 'import android.content.Intent\nimport android.content.pm.PackageManager')
     s=replace(s, '    var editorDialog by remember { mutableStateOf<EditorDialogState?>(null) }', '    var editorDialog by remember { mutableStateOf<EditorDialogState?>(null) }\n    var compactMoreOpen by remember { mutableStateOf(false) }')
-    s=replace(s, '    val livePage = activeTab.renderMode == RenderMode.LiveWebView && currentUrl != START_PAGE_URL\n', '')
     s=replace(s, '    val hasOverlayOpen = state.isTabSwitcherOpen ||', '    val hasOverlayOpen = compactMoreOpen || state.isTabSwitcherOpen ||')
     s=replace(s, '    val scrollState = rememberScrollState(initial = 0)', '    BackHandler(enabled = compactMoreOpen) { compactMoreOpen = false }\n    LaunchedEffect(activeTab.id, state.barLayoutMode, state.isTabSwitcherOpen, state.isAddressBarExpanded) {\n        compactMoreOpen = false\n    }\n\n    val scrollState = rememberScrollState(initial = 0)')
-    s=replace(s, '        LocalLayerBackdrop provides if (livePage) null else pageBackdrop,', '        LocalLayerBackdrop provides pageBackdrop,')
-    s=replace(s, '                    .then(if (livePage) Modifier else Modifier.layerBackdrop(pageBackdrop)),', '                    .layerBackdrop(pageBackdrop),')
-    s=replace(s, '                            shape = RoundedCornerShape(switcherCorner.dp)\n                            clip = switcherCorner > 0.5f', '                            val corner = SafariPhysics.safeCornerRadius(switcherCorner)\n                            shape = RoundedCornerShape(corner.dp)\n                            clip = corner > 0.5f')
+    s=replace(s, '                        .graphicsLayer {\n                            scaleX = switcherScale\n                            scaleY = switcherScale\n                            translationX = swipeOffsetX.value\n                            shape = RoundedCornerShape(switcherCorner.dp)\n                            clip = switcherCorner > 0.5f\n                        }', '                        .then(if (livePage) Modifier else Modifier.graphicsLayer {\n                            scaleX = switcherScale.coerceIn(0.86f, 1f)\n                            scaleY = switcherScale.coerceIn(0.86f, 1f)\n                            translationX = swipeOffsetX.value\n                            val corner = SafariPhysics.safeCornerRadius(switcherCorner)\n                            shape = RoundedCornerShape(corner.dp)\n                            clip = corner > 0.5f\n                        })')
+    s=replace(s, 'if (isHorizontalDragging || abs(swipeOffsetX.value) > 1f) {', 'if (!livePage && (isHorizontalDragging || abs(swipeOffsetX.value) > 1f)) {')
+    s=replace(s, 'if (abs(swipeOffsetX.value) > 2f) {', 'if (!livePage && abs(swipeOffsetX.value) > 2f) {')
     s=replace(s, '        label = "viewport_switcher_corner",', '        label = "viewport_switcher_corner",')
     return s
 
@@ -85,6 +84,10 @@ def physics(s):
 
 def glass(s):
     s=replace(s,'    val intensity = glassIntensity.coerceIn(0f, 1f)','    val intensity = if (glassIntensity.isFinite()) glassIntensity.coerceIn(0f, 1f) else 0.85f')
+    # Native WebView is never recorded into a Compose backdrop. A lightweight translucent
+    # tint is used instead; real Kyant Backdrop remains enabled for Compose-rendered pages.
+    s=replace(s, 'val surfaceOverlayColor = remember(tokens, animatedTint, intensity, simplified)', 'val surfaceOverlayColor = remember(tokens, animatedTint, intensity, simplified, lowPowerMode, powerSave)')
+    s=replace(s, '.copy(alpha = 0.94f)\n        } else {', '.copy(alpha = if (lowPowerMode || powerSave || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) 0.94f else if (tokens.isDark) 0.86f else 0.82f)\n        } else {')
     s=replace(s,'                            lens(\n','                            lens(\n') 
     s=replace(s,'                        if (lensEnabled && supportsAgslLens) {','                        // Avoid expensive refraction during active swipe; keep the actual blur backdrop.\n                        if (lensEnabled && supportsAgslLens && !isDragging) {')
     # Less opaque tint preserves the refraction; old API / power saver still gets a solid fallback.
@@ -329,7 +332,7 @@ edit('motion/SafariPhysics.kt',physics)
 edit('ui/SafariBrowserScreen.kt',finish_screen)
 edit('ui/components/LiquidGlass.kt',glass)
 edit('ui/components/BrowserChrome.kt',chrome)
-edit('ui/components/PageViewport.kt',viewport)
+# Keep the native AndroidView at full opacity. Never force a WebView into an offscreen alpha layer.
 
 # Regression test (negative, positive overshoot and invalid float values).
 p=root/'app/src/test/java/com/example/SafariCornerSafetyTest.kt'
@@ -357,7 +360,7 @@ class SafariCornerSafetyTest {
 ''',encoding='utf-8')
 g=root/'app/build.gradle.kts'
 s=g.read_text(encoding='utf-8')
-s=replace(s,'versionCode = 3','versionCode = 4')
-s=replace(s,'versionName = "3.0-safari"','versionName = "3.1-safari"')
+s=replace(s,'versionCode = 3','versionCode = 5')
+s=replace(s,'versionName = "3.0-safari"','versionName = "3.2-safari"')
 g.write_text(s,encoding='utf-8')
-print("GlassBrowser 3.1 migration complete.")
+print("GlassBrowser 3.2: native WebView compositing safety migration complete.")
