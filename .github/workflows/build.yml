@@ -1,0 +1,36 @@
+name: Build GlassBrowser APK
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'GlassBrowser_3.0_Safari_source.zip'
+      - '.github/workflows/build.yml'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract source
+        run: |
+          unzip -q GlassBrowser_3.0_Safari_source.zip -d project
+          test -f project/gradlew
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v3
+      - name: Install Android SDK
+        run: sdkmanager 'platforms;android-37' 'build-tools;36.0.0' 'platform-tools'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build APK
+        working-directory: project
+        run: bash gradlew --no-daemon :app:assembleDebug
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: GlassBrowser-3.0-debug
+          path: project/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
