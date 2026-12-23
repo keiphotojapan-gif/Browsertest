@@ -28,6 +28,19 @@ def screen(s):
     s=replace(s, 'if (isHorizontalDragging || abs(swipeOffsetX.value) > 1f) {', 'if (!livePage && (isHorizontalDragging || abs(swipeOffsetX.value) > 1f)) {')
     s=replace(s, 'if (abs(swipeOffsetX.value) > 2f) {', 'if (!livePage && abs(swipeOffsetX.value) > 2f) {')
     s=replace(s, '        label = "viewport_switcher_corner",', '        label = "viewport_switcher_corner",')
+    s=replace(s, "import android.os.SystemClock", "import android.os.Build\nimport android.os.SystemClock")
+    s=replace(s, "import androidx.compose.foundation.background", "import androidx.compose.foundation.Image\nimport androidx.compose.foundation.background")
+    s=replace(s, "import androidx.compose.ui.graphics.toArgb", "import androidx.compose.ui.graphics.toArgb\nimport androidx.compose.ui.graphics.asImageBitmap")
+    s=replace(s, "import androidx.compose.ui.platform.LocalContext", "import androidx.compose.ui.layout.ContentScale\nimport androidx.compose.ui.platform.LocalContext")
+    s=replace(s, "import com.example.data.TabWebViewPool", "import com.example.data.TabSnapshot\nimport com.example.data.TabSnapshotCache\nimport com.example.data.TabWebViewPool")
+    s=replace(s, "import com.example.ui.components.MaterialGlassSurface", "import com.example.ui.components.MaterialGlassSurface\nimport com.example.ui.components.rememberDevicePowerSaveMode")
+    s=replace(s, "import com.kyant.backdrop.backdrops.layerBackdrop", "import com.kyant.backdrop.backdrops.LayerBackdrop\nimport com.kyant.backdrop.backdrops.layerBackdrop")
+    s=replace(s, "import kotlinx.coroutines.flow.distinctUntilChanged", "import kotlinx.coroutines.channels.BufferOverflow\nimport kotlinx.coroutines.delay\nimport kotlinx.coroutines.flow.MutableSharedFlow\nimport kotlinx.coroutines.flow.distinctUntilChanged")
+    s=replace(s, "    val themeTint = state.themeColorFor(currentUrl, tokens.canvas)", "    val themeTint = state.themeColorFor(currentUrl, tokens.canvas)\n    val glassRefresh = remember(activeTab.id, currentUrl, activeEpoch) {\n        MutableSharedFlow<Unit>(replay = 1, extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)\n    }\n    val glassPowerSave = rememberDevicePowerSaveMode()\n    val refreshGlass = livePage && !state.isLoading && !lowPowerMode && !glassPowerSave &&\n        glassIntensity > 0.05f && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S\n    val initialGlassSnapshot = remember(activeTab.id, currentUrl, snapshotRevision) {\n        if (livePage) viewModel.snapshotCache.getFor(activeTab.id, currentUrl) else null\n    }")
+    s=replace(s, "        LocalLayerBackdrop provides if (livePage) null else pageBackdrop,", "        LocalLayerBackdrop provides pageBackdrop,")
+    s=replace(s, "            val viewportWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(320f)", "            val viewportWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(320f)\n\n            // Real Kyant backdrop from a Compose-only proxy, behind the opaque native WebView.\n            // The native AndroidView must never become a child of the capture layer.\n            if (livePage) {\n                LivePageGlassBackdrop(\n                    viewModel = viewModel,\n                    tabId = activeTab.id,\n                    url = currentUrl,\n                    epoch = activeEpoch,\n                    backdrop = pageBackdrop,\n                    initialSnapshot = initialGlassSnapshot,\n                    themeTint = themeTint,\n                    refresh = glassRefresh,\n                    captureEnabled = refreshGlass,\n                )\n            }")
+    s=replace(s, "                        onWebScrollChanged = handleScrollDelta,", "                        onWebScrollChanged = { y, delta ->\n                            handleScrollDelta(y, delta)\n                            if (delta != 0 && refreshGlass) glassRefresh.tryEmit(Unit)\n                        },")
+    s += "\n\n/**\n * Samples the current page into a separate, memory-only bitmap backdrop. The actual WebView\n * remains fully opaque, outside the capture layer, with no clip/scale/alpha transforms.\n * Update at most once per 300 ms, including a final update for queued scroll events.\n * The latest valid sample remains visible in the glass while a new sample is prepared.\n */\n@Composable\nprivate fun LivePageGlassBackdrop(\n    viewModel: BrowserViewModel,\n    tabId: String,\n    url: String,\n    epoch: Int,\n    backdrop: LayerBackdrop,\n    initialSnapshot: TabSnapshot?,\n    themeTint: Color,\n    refresh: MutableSharedFlow<Unit>,\n    captureEnabled: Boolean,\n) {\n    val glassCache = remember(tabId, url, epoch) {\n        TabSnapshotCache(maxBytes = 2 * 1024 * 1024, maxWidthPx = 360, maxHeightPx = 800)\n    }\n    var scrollSnapshot by remember(tabId, url, epoch) { mutableStateOf<TabSnapshot?>(null) }\n    LaunchedEffect(tabId, url, epoch, refresh, captureEnabled) {\n        if (!captureEnabled) {\n            scrollSnapshot = null\n            glassCache.clear()\n            return@LaunchedEffect\n        }\n        refresh.collect {\n            delay(300L)\n            val latest = viewModel.uiState.value\n            if (latest.activeTab.id == tabId && latest.activeTab.currentUrl == url &&\n                latest.webViewEpoch == epoch && !latest.isLoading) {\n                viewModel.webViewController.captureSnapshotAndSampleTheme(tabId, url, glassCache)\n                glassCache.getFor(tabId, url)?.let { scrollSnapshot = it }\n            }\n        }\n    }\n    // Never place this modifier on a parent of AndroidView.\n    val sample = scrollSnapshot ?: initialSnapshot\n    Box(\n        Modifier.fillMaxSize().layerBackdrop(backdrop).background(themeTint),\n    ) {\n        if (sample != null && sample.url == url && !sample.bitmap.isRecycled) {\n            val image = remember(sample.bitmap) { sample.bitmap.asImageBitmap() }\n            Image(\n                bitmap = image,\n                contentDescription = null,\n                contentScale = ContentScale.FillBounds,\n                modifier = Modifier.fillMaxSize(),\n            )\n        }\n    }\n}\n"
     return s
 
 # The label replacement above is a match assertion; the actual screen changes are below.
@@ -84,15 +97,16 @@ def physics(s):
 
 def glass(s):
     s=replace(s,'    val intensity = glassIntensity.coerceIn(0f, 1f)','    val intensity = if (glassIntensity.isFinite()) glassIntensity.coerceIn(0f, 1f) else 0.85f')
-    # Native WebView is never recorded into a Compose backdrop. A lightweight translucent
-    # tint is used instead; real Kyant Backdrop remains enabled for Compose-rendered pages.
+    # Native WebView remains outside the backdrop; its separate bitmap proxy enables Kyant glass.
     s=replace(s, 'val surfaceOverlayColor = remember(tokens, animatedTint, intensity, simplified)', 'val surfaceOverlayColor = remember(tokens, animatedTint, intensity, simplified, lowPowerMode, powerSave)')
     s=replace(s, '.copy(alpha = 0.94f)\n        } else {', '.copy(alpha = if (lowPowerMode || powerSave || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) 0.94f else if (tokens.isDark) 0.86f else 0.82f)\n        } else {')
     s=replace(s,'                            lens(\n','                            lens(\n') 
-    s=replace(s,'                        if (lensEnabled && supportsAgslLens) {','                        // Avoid expensive refraction during active swipe; keep the actual blur backdrop.\n                        if (lensEnabled && supportsAgslLens && !isDragging) {')
     # Less opaque tint preserves the refraction; old API / power saver still gets a solid fallback.
-    s=replace(s,'(0.76f - intensity * 0.26f).coerceIn(0.44f, 0.78f)','(0.67f - intensity * 0.32f).coerceIn(0.34f, 0.72f)')
-    s=replace(s,'(0.84f - intensity * 0.28f).coerceIn(0.50f, 0.86f)','(0.72f - intensity * 0.35f).coerceIn(0.36f, 0.76f)')
+    s=replace(s, "val blurPx = (8.dp.toPx() + 10.dp.toPx() * intensity)", "val blurPx = (3.dp.toPx() + 5.dp.toPx() * intensity)")
+    s=replace(s, "refractionHeight = (6.dp.toPx() + 7.dp.toPx() * intensity)", "refractionHeight = (8.dp.toPx() + 5.dp.toPx() * intensity)")
+    s=replace(s, "refractionAmount = (5.dp.toPx() + 8.dp.toPx() * intensity)", "refractionAmount = (10.dp.toPx() + 12.dp.toPx() * intensity)")
+    s=replace(s,'(0.76f - intensity * 0.26f).coerceIn(0.44f, 0.78f)','(0.61f - intensity * 0.40f).coerceIn(0.24f, 0.65f)')
+    s=replace(s,'(0.84f - intensity * 0.28f).coerceIn(0.50f, 0.86f)','(0.66f - intensity * 0.40f).coerceIn(0.27f, 0.70f)')
     return s
 
 def chrome(s):
@@ -328,6 +342,12 @@ def viewport(s):
     new='                modifier = Modifier.fillMaxSize().graphicsLayer { alpha = 0.999f },\n            )\n        }\n        if (cover != null && cover.url == url)'
     return replace(s,old,new)
 
+def snapshot_cache(s):
+    s=replace(s, "class TabSnapshotCache(maxBytes: Int = 12 * 1024 * 1024) {", "class TabSnapshotCache(\n    maxBytes: Int = 12 * 1024 * 1024,\n    private val maxWidthPx: Int = 520,\n    private val maxHeightPx: Int = 900,\n) {")
+    s=replace(s, "        val targetW = w.coerceAtMost(520)\n        val scale = targetW.toFloat() / w.toFloat()\n        val targetH = (h * scale).roundToInt().coerceIn(1, 900)", "        val scale = minOf(1f, maxWidthPx.toFloat() / w.toFloat(), maxHeightPx.toFloat() / h.toFloat())\n        val targetW = (w * scale).roundToInt().coerceAtLeast(1)\n        val targetH = (h * scale).roundToInt().coerceAtLeast(1)")
+    return s
+
+edit('data/TabSnapshotCache.kt',snapshot_cache)
 edit('motion/SafariPhysics.kt',physics)
 edit('ui/SafariBrowserScreen.kt',finish_screen)
 edit('ui/components/LiquidGlass.kt',glass)
@@ -360,7 +380,7 @@ class SafariCornerSafetyTest {
 ''',encoding='utf-8')
 g=root/'app/build.gradle.kts'
 s=g.read_text(encoding='utf-8')
-s=replace(s,'versionCode = 3','versionCode = 5')
-s=replace(s,'versionName = "3.0-safari"','versionName = "3.2-safari"')
+s=replace(s,'versionCode = 3','versionCode = 6')
+s=replace(s,'versionName = "3.0-safari"','versionName = "3.3-safari"')
 g.write_text(s,encoding='utf-8')
-print("GlassBrowser 3.2: native WebView compositing safety migration complete.")
+print("GlassBrowser 3.3: Kyant Liquid Glass restored with isolated snapshot backdrop.")
