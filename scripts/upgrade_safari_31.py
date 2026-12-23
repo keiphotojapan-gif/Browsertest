@@ -342,11 +342,59 @@ def viewport(s):
     new='                modifier = Modifier.fillMaxSize().graphicsLayer { alpha = 0.999f },\n            )\n        }\n        if (cover != null && cover.url == url)'
     return replace(s,old,new)
 
+def safari_search(s):
+    s=s.replace("import androidx.compose.foundation.layout.navigationBars", "import androidx.compose.foundation.layout.navigationBars\nimport androidx.compose.foundation.layout.union")
+    s=s.replace("import androidx.compose.ui.platform.LocalClipboardManager", "import androidx.compose.ui.platform.LocalClipboardManager\nimport androidx.compose.ui.platform.LocalSoftwareKeyboardController")
+    a=s.index("fun AddressBarSearchOverlay(")
+    b=s.index("/**",a)
+    part=s[a:b]
+    part=part.replace("val focusRequester = remember { FocusRequester() }", "val focusRequester = remember { FocusRequester() }\n    val keyboard = LocalSoftwareKeyboardController.current")
+    part=part.replace("runCatching { focusRequester.requestFocus() }", "runCatching { focusRequester.requestFocus(); keyboard?.show() }")
+    part=part.replace("tokens.canvas.copy(alpha = 0.94f * expand.coerceIn(0f, 1f))", "tokens.canvas.copy(alpha = expand.coerceIn(0f, 1f))")
+    part=part.replace(".windowInsetsPadding(WindowInsets.ime)\n                .windowInsetsPadding(WindowInsets.navigationBars)", ".windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))")
+    part=part.replace("verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Bottom)", "verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.Top)")
+    start=part.index("            // Rounded URL / Search quick-key strip")
+    stop=part.index("            // Bottom-anchored Safari Search",start)
+    part=part[:start]+part[stop:]
+    part=part.replace('subtitle = "このURL / キーワードを開く"', 'subtitle = "検索またはWebサイトを開く"')
+    part=part.replace("accentGlow = true,", "accentGlow = false,")
+    part=part.replace("tint = tokens.accent, size = 18.dp", "tint = tokens.inkSecondary, size = 18.dp")
+    part=part.replace("cursorBrush = SolidColor(tokens.accent)", "cursorBrush = SolidColor(tokens.inkPrimary)")
+    part=part.replace("keyboardActions = KeyboardActions(onGo = { onSubmit(input) })", "keyboardActions = KeyboardActions(onGo = { if (input.isNotBlank()) { keyboard?.hide(); onSubmit(input) } })")
+    part=part.replace('                    tint = tokens.accent,\n                    iconSize = 19.dp,', '                    tint = tokens.inkPrimary,\n                    iconSize = 19.dp,')
+    start=part.index("    MaterialGlassCard(",part.index("private fun SuggestionRow("))
+    stop=part.index("        Row(",start)
+    part=part[:start]+"""    Column(
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
+    ) {
+"""+part[stop:]
+    part=part.replace(".padding(horizontal = 14.dp, vertical = 12.dp)", ".padding(horizontal = 8.dp, vertical = 9.dp)")
+    part=part.replace(".background(accent.copy(alpha = 0.14f))", ".background(tokens.surfaceSecondary.copy(alpha = 0.55f))")
+    part=part.replace("style = MaterialTheme.typography.titleMedium,", "style = MaterialTheme.typography.bodyLarge,")
+    s=s[:a]+part+s[b:]
+    return s
+
+def safari_start(s):
+    a=s.index("        // Inline quick search bar trigger")
+    b=s.index("        // Favorites section header",a)
+    s=s[:a]+s[b:]
+    s=s.replace('text = "最近の履歴"', 'text = "最近閉じたページ・履歴"') if False else s
+    return s
+
+def safari_tabs(s):
+    s=s.replace('text = "横にスワイプして閉じる",','text = "",')
+    s=s.replace('targetValue = 1f,\n        animationSpec = SafariPhysics.floatSpec(SafariPhysics.TabSwitcher', 'targetValue = if (visible) 1f else 0f,\n        animationSpec = SafariPhysics.floatSpec(SafariPhysics.TabSwitcher',1)
+    s=s.replace('    val appear by animateFloatAsState(', '    var visible by remember { mutableStateOf(false) }\n    LaunchedEffect(Unit) { visible = true }\n    val appear by animateFloatAsState(',1)
+    return s
+
 def snapshot_cache(s):
     s=replace(s, "class TabSnapshotCache(maxBytes: Int = 12 * 1024 * 1024) {", "class TabSnapshotCache(\n    maxBytes: Int = 12 * 1024 * 1024,\n    private val maxWidthPx: Int = 520,\n    private val maxHeightPx: Int = 900,\n) {")
     s=replace(s, "        val targetW = w.coerceAtMost(520)\n        val scale = targetW.toFloat() / w.toFloat()\n        val targetH = (h * scale).roundToInt().coerceIn(1, 900)", "        val scale = minOf(1f, maxWidthPx.toFloat() / w.toFloat(), maxHeightPx.toFloat() / h.toFloat())\n        val targetW = (w * scale).roundToInt().coerceAtLeast(1)\n        val targetH = (h * scale).roundToInt().coerceAtLeast(1)")
     return s
 
+edit('ui/components/BrowserSheets.kt',safari_search)
+edit('ui/components/PageViewport.kt',safari_start)
+edit('ui/components/TabSwitcherOverlay.kt',safari_tabs)
 edit('data/TabSnapshotCache.kt',snapshot_cache)
 edit('motion/SafariPhysics.kt',physics)
 edit('ui/SafariBrowserScreen.kt',finish_screen)
