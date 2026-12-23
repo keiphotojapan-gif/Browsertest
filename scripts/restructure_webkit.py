@@ -975,3 +975,150 @@ s=rep(s,"versionCode = 14","versionCode = 15")
 s=rep(s,'versionName = "4.1-webkit"','versionName = "4.2-webkit"')
 g.write_text(s,encoding="utf-8")
 print("GlassBrowser 4.2: surface-ready probe and Android GStreamer scanner workaround.")
+
+
+# 4.3: the 4.2 device trace proves that a standalone WPEView loads local
+# HTML/JS, but the browser's AndroidView never receives surfaceCreated.
+# Give the native renderer a real, measured FrameLayout first; instantiate
+# WPE only after the host is attached. Keep the native view outside Compose
+# capture/transforms and use the same Activity-context constructor as the
+# successful bare probe. The controller remains the sole page owner.
+s=read("engine/WebKitSession.kt")
+a=s.index("        val session = context ?: run {")
+b=s.index("\n    fun releasePage(",a)
+s=s[:a]+'''        StartupDiagnostics.mark(uiContext, "WebKitページ生成")
+        val started = SystemClock.elapsedRealtime()
+        return WPEView(uiContext).also {
+            pages.add(it)
+            Log.i("GlassStartup", "WebKit page ms=" + (SystemClock.elapsedRealtime() - started))
+        }
+    }
+'''+s[b:]
+# WPEView(Context) owns its context and destroys it itself. Do not construct
+# or destroy a second shared native context while isolating this failure.
+s=rep(s,"import org.wpewebkit.wpeview.WPEContext\n","")
+s=rep(s,"    private var context: WPEContext? = null\n","")
+s=rep(s,"        val idle = context ?: return\n        context = null\n        idle.destroy()",
+      "        // Each current page owns its WPEContext; there is no idle native context.")
+write("engine/WebKitSession.kt",s)
+
+s=read("ui/components/WpeLiveContent.kt")
+s=rep(s,"    var viewReady by remember(tabId, epoch) { mutableStateOf(false) }",
+        """    var viewReady by remember(tabId, epoch) { mutableStateOf(false) }
+    var nativeHost by remember(tabId, epoch) { mutableStateOf<FrameLayout?>(null) }""")
+a=s.index("        if (assetsReady) key(tabId, epoch) {")
+b=s.index("        val lifecycle = LocalLifecycleOwner.current.lifecycle",a)
+# Preserve the actual existing WPE callbacks and all security/dialog settings.
+c=s.index("                        controller.createPage(context).apply {",a)
+d=s.index("                        // First navigation is dispatched after onViewReady.",c)
+callbacks=s[c:d].replace("                        controller.createPage(context).apply {","                val view = controller.createPage(context).apply {",1)
+callbacks=rep(callbacks,"                        engine = this\n","")
+callbacks=rep(callbacks,"                                if (active(view)) viewReady = true",
+    '                                if (active(view)) android.util.Log.i("GlassStartup", "WPE onViewReady")')
+s=s[:a]+'''        if (assetsReady) key(tabId, epoch) {
+            AndroidView(
+                factory = { context ->
+                    FrameLayout(context).apply {
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                        )
+                        nativeHost = this
+                    }
+                },
+                update = { },
+                onRelease = { host ->
+                    val view = (0 until host.childCount)
+                        .map { host.getChildAt(it) }.filterIsInstance<WPEView>().firstOrNull()
+                    if (nativeHost === host) nativeHost = null
+                    if (view != null) {
+                        if (engine === view) {
+                            runCatching { prompt?.cancel?.invoke() }
+                            prompt = null
+                            engine = null
+                            viewReady = false
+                        }
+                        runCatching { controller.releasePage(view) }.onFailure {
+                            android.util.Log.e("GlassStartup", "WebKit page release failed", it)
+                        }
+                    }
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+
+        // The renderer is never constructed during Compose's factory/measure.
+        // The same native FrameLayout pattern succeeds in the bare WPE probe.
+        LaunchedEffect(nativeHost, tabId, epoch) {
+            val host = nativeHost ?: return@LaunchedEffect
+            val deadline = android.os.SystemClock.elapsedRealtime() + 12000L
+            while (nativeHost === host &&
+                (!host.isAttachedToWindow || host.width <= 0 || host.height <= 0) &&
+                android.os.SystemClock.elapsedRealtime() < deadline) delay(32L)
+            if (nativeHost !== host) return@LaunchedEffect
+            if (!host.isAttachedToWindow || host.width <= 0 || host.height <= 0) {
+                android.util.Log.e("GlassStartup", "Native host not laid out: " + host.width + "x" + host.height)
+                currentError(latestUrl, -1, "WebKitの表示領域を準備できませんでした")
+                return@LaunchedEffect
+            }
+            android.util.Log.i("GlassStartup", "Native host attached: " + host.width + "x" + host.height)
+            val context = host.context
+            var created: WPEView? = null
+            try {
+'''+callbacks+'''                }
+                host.addView(view, FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                ))
+                engine = view
+                android.util.Log.i("GlassStartup", "WPE child added to measured native host")
+            } catch (error: RuntimeException) {
+                created?.let { failed -> runCatching { controller.releasePage(failed) } }
+                if (engine === created) engine = null
+                android.util.Log.e("GlassStartup", "WPEView initialization failed", error)
+                currentError(latestUrl, -1, "WebKit初期化に失敗しました")
+            } catch (error: LinkageError) {
+                created?.let { failed -> runCatching { controller.releasePage(failed) } }
+                if (engine === created) engine = null
+                android.util.Log.e("GlassStartup", "WPE native library could not load", error)
+                currentError(latestUrl, -1, "WebKitライブラリを読み込めません")
+            }
+        }
+
+        // A valid, nonzero native SurfaceView is the readiness signal, not
+        // just onViewReady. Use wall time so virtual animation time in Compose
+        // tests cannot expire the native rendering deadline prematurely.
+        LaunchedEffect(engine, url) {
+            val view = engine ?: return@LaunchedEffect
+            if (!url.startsWith("https://") || pending == url || view.url == url) return@LaunchedEffect
+            val deadline = android.os.SystemClock.elapsedRealtime() + 15000L
+            while (active(view) && !hasReadySurface(view) &&
+                android.os.SystemClock.elapsedRealtime() < deadline) delay(32L)
+            if (!active(view)) return@LaunchedEffect
+            if (!hasReadySurface(view)) {
+                android.util.Log.e("GlassStartup", "WPE surface timeout: attached=" + view.isAttachedToWindow +
+                    " size=" + view.width + "x" + view.height + " children=" + view.childCount)
+                currentError(url, -1, "WebKitの描画面を準備できませんでした")
+                return@LaunchedEffect
+            }
+            viewReady = true
+            pending = url
+            StartupDiagnostics.mark(view.context, "WebKitページ要求")
+            android.util.Log.i("GlassStartup", "WPE surface ready: " + view.width + "x" + view.height)
+            try {
+                view.loadUrl(url)
+            } catch (error: RuntimeException) {
+                android.util.Log.e("GlassStartup", "WebKit navigation failed", error)
+                currentError(url, -1, "ページを読み込めませんでした")
+            }
+        }
+'''+s[b:]
+s=rep(s,"    if (view is android.view.SurfaceView) return view.isAttachedToWindow && view.holder.surface.isValid",
+    "    if (view is android.view.SurfaceView) return view.isAttachedToWindow && view.width > 0 && view.height > 0 && view.holder.surface.isValid")
+write("ui/components/WpeLiveContent.kt",s)
+g=root/"app/build.gradle.kts"
+s=g.read_text(encoding="utf-8")
+s=rep(s,"versionCode = 15","versionCode = 16")
+s=rep(s,'versionName = "4.2-webkit"','versionName = "4.3-webkit"')
+g.write_text(s,encoding="utf-8")
+print("GlassBrowser 4.3: measured native host before WPE surface construction.")
