@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 ABI="$1"
 case "$ABI" in
   arm64-v8a) ARCH=arm64 ;;
@@ -36,10 +36,10 @@ PY
 # Use the upstream build, but don't install repository QA hooks in CI.
 # Their pip installation is not part of compiling the Android library.
 
-python3 "$ROOT/scripts/patch_gpu_wrapper.py" "$UP"
+python3 "$ROOT/tools/gpu/patch_gpu_wrapper.py" "$UP"
 # Retain the upstream native dependency ABI, Java API, generated service
 # manifest, and all codecs. Only the Android wrapper is rebuilt.
-(cd "$UP" && bash gradlew --no-daemon :wpeview:assembleRelease -x installGitHook -x installQATools)
+(cd "$UP" && bash gradlew --no-daemon :wpeview:assembleRelease)
 AAR="$UP/wpeview/build/outputs/aar/wpeview-release.aar"
 test -s "$AAR"
 OUT="$ROOT/native-output/$ABI"
