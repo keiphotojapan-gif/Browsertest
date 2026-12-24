@@ -28,20 +28,41 @@ patch(p,"    static void nativeClose(JNIEnv* env, jobject obj, jlong wkWebViewPt
 patch(p,'        JNI::NativeMethod<void(jlong)>("nativeClose", JNIWKWebViewCache::nativeClose),','''        JNI::NativeMethod<void(jlong)>("nativeClose", JNIWKWebViewCache::nativeClose),
         JNI::NativeMethod<void(jlong, jboolean)>("nativeGlassEnabled", JNIWKWebViewCache::nativeGlassEnabled),''')
 patch(p,"        m_renderer.reset();","        *m_glassAlive = false;\n        m_glassEnabled = false;\n        m_renderer.reset();")
-patch(p,"            m_renderer->commitBuffer(scopedBuffer, scopedFenceFD);",'''            const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
+# Hold the source for the worker by not publishing that frame until GPU
+# completion. Additional incoming frames are dropped, not queued out of order.
+# A frame-complete signal is sent for each dropped frame so WPE can progress.
+patch(p,"            m_renderer->commitBuffer(scopedBuffer, scopedFenceFD);",'''            if (m_glassBusy) {
+                WPEAndroidViewBackend_dispatchReleaseBuffer(m_viewBackend, buffer);
+                WPEAndroidViewBackend_dispatchFrameComplete(m_viewBackend);
+                return;
+            }
+            const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::steady_clock::now().time_since_epoch()).count();
-            if (m_glassEnabled && !m_glassBusy && now - m_glassLast >= 50) {
+            if (m_glassEnabled && now - m_glassLast >= 50) {
                 auto alive = m_glassAlive;
                 auto renderer = std::weak_ptr<Renderer>(m_renderer);
                 auto java = m_webViewJavaInstance;
+                // Keep the WebKit backend alive across destruction of its page.
+                // The reference is released on the WebKit UI loop.
+                auto keepView = std::shared_ptr<WebKitWebView>(
+                    WEBKIT_WEB_VIEW(g_object_ref(m_webView)),
+                    [](WebKitWebView* v) { g_object_unref(v); });
+                auto* backend = m_viewBackend;
                 m_glassBusy = true;
                 m_glassLast = now;
                 if (GlassGpu::submit(scopedBuffer->buffer(), scopedFenceFD->get(),
-                    [this, alive, renderer, java, scopedBuffer, scopedFenceFD](GlassGpu::Buffer result) {
-                        if (!*alive) return;
+                    [this, alive, renderer, java, scopedBuffer, scopedFenceFD, keepView, backend](GlassGpu::Buffer result) {
+                        if (!*alive) {
+                            WPEAndroidViewBackend_dispatchReleaseBuffer(backend, scopedBuffer->wpeBuffer());
+                            return;
+                        }
                         m_glassBusy = false;
                         auto target = renderer.lock();
-                        if (!target) return;
+                        if (!target) {
+                            WPEAndroidViewBackend_dispatchReleaseBuffer(backend, scopedBuffer->wpeBuffer());
+                            WPEAndroidViewBackend_dispatchFrameComplete(backend);
+                            return;
+                        }
                         target->commitBuffer(scopedBuffer, scopedFenceFD);
                         if (!result || !m_glassEnabled) return;
                         JNIEnv* env = JNI::getCurrentThreadJNIEnv();
