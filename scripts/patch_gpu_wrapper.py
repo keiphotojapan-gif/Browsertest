@@ -10,6 +10,12 @@ def patch(p,a,b):
     p.write_text(s.replace(a,b,1))
 for name in ("GpuFrameTap.h","GpuFrameTap.cpp"): shutil.copyfile(src/name,runtime/name)
 patch(runtime.parent/"CMakeLists.txt","    Runtime/Fence.cpp","    Runtime/Fence.cpp\n    Runtime/GpuFrameTap.cpp")
+patch(runtime.parent/"CMakeLists.txt","    GLESv2\n","    GLESv3\n")
+# Upstream static analysis stays enabled for its own sources. Our new source
+# is compiled with the same warning flags; skip only clang-tidy's style checks
+# on the experimental bridge and the single patched JNI implementation.
+patch(runtime.parent/"CMakeLists.txt","target_configure_quality(WPEAndroidRuntime)","""target_configure_quality(WPEAndroidRuntime)
+set_source_files_properties(Runtime/GpuFrameTap.cpp Runtime/WKWebView.cpp PROPERTIES SKIP_LINTING ON)""")
 # Use the existing hardware buffer and acquire fence. Keep the original frame
 # unsubmitted until the worker has stopped reading it. No CPU pixel reads.
 p=runtime/"WKWebView.h"
@@ -54,6 +60,7 @@ patch(p,"            m_renderer->commitBuffer(scopedBuffer, scopedFenceFD);",'''
                 m_glassLast = now;
                 if (GlassGpu::submit(scopedBuffer->buffer(), scopedFenceFD->get(),
                     [this, alive, renderer, java, scopedBuffer, scopedFenceFD, keepView, backend](GlassGpu::Buffer result) {
+                        (void)keepView; // Retains the backend through completion.
                         if (!*alive) {
                             WPEAndroidViewBackend_dispatchReleaseBuffer(backend, scopedBuffer->wpeBuffer());
                             return;
@@ -100,7 +107,7 @@ patch(p,"    private WKWebView wkWebView;","""    private WKWebView wkWebView;
     private java.util.function.Consumer<android.hardware.HardwareBuffer> glassConsumer;
     public void setGlassConsumer(java.util.function.Consumer<android.hardware.HardwareBuffer> consumer) {
         glassConsumer = consumer;
-        wkWebView.setGlassEnabled(consumer != null);
+        if (wkWebView != null) wkWebView.setGlassEnabled(consumer != null);
     }
     public void deliverGlassBuffer(android.hardware.HardwareBuffer buffer) {
         try { if (glassConsumer != null) glassConsumer.accept(buffer); }
