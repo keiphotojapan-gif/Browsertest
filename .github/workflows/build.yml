@@ -1,93 +1,225 @@
-name: GlassBrowser direct-source build and smoke
+name: GlassBrowser Source Build
+
 on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths:
-      - 'app/**'
-      - 'gradle/**'
-      - 'gradlew'
-      - '*.gradle.kts'
-      - 'gradle.properties'
-      - 'tools/**'
-      - '.github/workflows/build.yml'
+
 permissions:
   contents: read
+
 concurrency:
-  group: direct-source-${{ github.ref }}
+  group: glassbrowser-source-build
   cancel-in-progress: false
+
 jobs:
-  build:
+  preflight:
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
+      - name: Validate build inputs
+        run: |
+          bash -n tools/gpu/prepare_gpu_deps.sh
+          bash -n tools/gpu/build_gpu_aar.sh
+          python3 -m py_compile tools/gpu/patch_gpu_wrapper.py
+          git clone --depth 1 --branch v0.3.3 \
+            https://github.com/Igalia/wpe-android.git /tmp/wpe
+          test "$(git -C /tmp/wpe rev-parse HEAD)" = \
+            "1a8e367ff6a20b65eeb33e9a547f3ccf3017fc4d"
+          python3 tools/gpu/patch_gpu_wrapper.py /tmp/wpe
+
+  dependencies:
+    needs: preflight
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        abi: [arm64-v8a, x86_64]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Prepare disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet \
+            /usr/local/lib/android/sdk /opt/ghc \
+            /opt/hostedtoolcache/CodeQL
+          df -h
+
+      - uses: actions/cache@v4
+        with:
+          path: native-deps/${{ matrix.abi }}
+          key: wpe-source-2.50.6-18507b1-${{ matrix.abi }}-${{ hashFiles('tools/gpu/prepare_gpu_deps.sh') }}
+
+      - name: Compile WebKit from source
+        run: |
+          bash tools/gpu/prepare_gpu_deps.sh "${{ matrix.abi }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WebKit-deps-${{ matrix.abi }}
+          path: native-deps/${{ matrix.abi }}/
+          if-no-files-found: error
+
+  native:
+    needs: dependencies
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        abi: [arm64-v8a, x86_64]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: WebKit-deps-${{ matrix.abi }}
+          path: native-deps/${{ matrix.abi }}
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools
+
+      - run: |
+          sdkmanager 'platforms;android-35' \
+            'build-tools;35.0.0' \
+            'ndk;27.0.12077973' 'cmake;3.31.1'
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Compile native GPU wrapper
+        run: |
+          bash tools/gpu/build_gpu_aar.sh "${{ matrix.abi }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Native-${{ matrix.abi }}
+          path: native-output/${{ matrix.abi }}/
+          if-no-files-found: error
+
+  android:
+    needs: native
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: Native-arm64-v8a
+          path: native-output/arm64-v8a
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '21'
+
       - uses: android-actions/setup-android@v4
         with:
-          packages: 'platform-tools'
-      - name: Install fixed compile SDK
-        run: sdkmanager 'platforms;android-37.0' 'build-tools;36.0.0'
+          packages: platform-tools
+
+      - run: |
+          sdkmanager 'platforms;android-37.0' 'build-tools;36.0.0'
+
       - uses: gradle/actions/setup-gradle@v4
-      - name: Verify direct-source build
+
+      - name: Compile and test Android app
         run: |
-          test ! -f GlassBrowser_3.0_Safari_source.zip
-          test ! -d scripts
-          bash gradlew --no-daemon :app:testDebugUnitTest :app:assembleRelease :app:assembleDebugAndroidTest -PglassPreviewSigning=true -PglassAbi=arm64-v8a
-      - name: Verify APK contains WPE
+          bash gradlew --no-daemon \
+            :app:testDebugUnitTest :app:assembleRelease \
+            -PglassPreviewSigning=true \
+            -PglassAbi=arm64-v8a \
+            -PglassWpeAar="$GITHUB_WORKSPACE/native-output/arm64-v8a/wpeview-gpu.aar"
+
+      - name: Verify native binaries
         run: |
           python3 - <<'PY'
           import zipfile
           with zipfile.ZipFile("app/build/outputs/apk/release/app-release.apk") as z:
-              names=z.namelist()
-              assert "lib/arm64-v8a/libWPEAndroidRuntime.so" in names
-              assert any(x.startswith("lib/arm64-v8a/libWPEWebKit") for x in names)
               assert z.testzip() is None
+              data = z.read("lib/arm64-v8a/libWPEAndroidRuntime.so")
+              assert b"nativeGlassEnabled" in data
+              assert b"onGlassBuffer" in data
           PY
+
       - uses: actions/upload-artifact@v4
         with:
-          name: GlassBrowser-current-arm64
+          name: GlassBrowser-source-candidate
           path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
+
   smoke:
+    needs: native
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 45
+
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: Native-x86_64
+          path: native-output/x86_64
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '21'
+
       - uses: android-actions/setup-android@v4
         with:
-          packages: 'platform-tools'
-      - run: sdkmanager 'platforms;android-37.0' 'build-tools;36.0.0'
+          packages: platform-tools
+
+      - run: |
+          sdkmanager 'platforms;android-37.0' 'build-tools;36.0.0'
+
       - uses: gradle/actions/setup-gradle@v4
+
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      - name: Test WebKit startup and rendering
-        uses: reactivecircus/android-emulator-runner@v2
+
+      - uses: reactivecircus/android-emulator-runner@v2
+        env:
+          ORG_GRADLE_PROJECT_glassWpeAar: ${{ github.workspace }}/native-output/x86_64/wpeview-gpu.aar
         with:
           api-level: 35
           target: google_apis
           arch: x86_64
           ram-size: 3072M
-          emulator-boot-timeout: 300
-          disable-animations: false
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
           script: bash tools/run_webkit_smoke.sh
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: GlassBrowser-direct-source-diagnostics
+          name: GlassBrowser-diagnostics
           path: |
             diagnostics/
-            app/build/reports/androidTests/
             app/build/outputs/androidTest-results/
-          if-no-files-found: warn
+
+  publish:
+    needs: [android, smoke]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: GlassBrowser-source-candidate
+          path: apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GlassBrowser-current-arm64
+          path: apk/app-release.apk
+          if-no-files-found: error

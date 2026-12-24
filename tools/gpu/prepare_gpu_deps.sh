@@ -17,22 +17,11 @@ valid() {
   test -s "$OUT/$DEV" && test -s "$OUT/$RUN" &&
     xz -t "$OUT/$DEV" "$OUT/$RUN"
 }
-if valid; then
+if valid && (cd "$OUT" && sha256sum -c sha256.txt); then
   echo "Using verified cached $VERSION packages ($ABI)"
   exit 0
 fi
 rm -f "$OUT/$DEV" "$OUT/$RUN" "$OUT/"*.part
-BASE="https://wpewebkit.org/android/bootstrap/$VERSION"
-download() {
-  curl --fail --location --retry 2 --connect-timeout 20 --max-time 1200 \
-    --output "$OUT/$1.part" "$BASE/$1" &&
-    mv "$OUT/$1.part" "$OUT/$1"
-}
-if download "$DEV" && download "$RUN" && valid; then
-  echo "Using official bootstrap archives"
-else
-  echo "::warning::Official bootstrap archives unavailable. Building the pinned 2.50.6 Cerbero release from source."
-  rm -f "$OUT/$DEV" "$OUT/$RUN" "$OUT/"*.part
   CERB="$ROOT/.cerbero-$ABI"
   git init "$CERB"
   git -C "$CERB" remote add origin https://github.com/Igalia/wpe-android-cerbero.git
@@ -57,8 +46,7 @@ EOF
     ./cerbero-uninstalled -t -c local.cbc -c "$CFG" bootstrap -y --system yes --toolchains yes --build-tools yes
     ./cerbero-uninstalled -t -c local.cbc -c "$CFG" package -o "$OUT" -f wpewebkit
   )
-  valid
-fi
+valid
 (
   cd "$OUT"
   sha256sum "$DEV" "$RUN" > sha256.txt
