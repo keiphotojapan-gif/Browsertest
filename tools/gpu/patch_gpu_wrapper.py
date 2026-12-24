@@ -1,7 +1,7 @@
 """Patch the pinned upstream WPE wrapper; leave engine binaries unchanged."""
 from pathlib import Path
 import shutil,sys
-up=Path(sys.argv[1]); src=Path(__file__).resolve().parents[1]/"native/glass"
+up=Path(sys.argv[1]); src=Path(__file__).resolve().parents[2]/"native/glass"
 runtime=up/"wpeview/src/main/cpp/Runtime"
 java=up/"wpeview/src/main/java/org/wpewebkit"
 def patch(p,a,b):
