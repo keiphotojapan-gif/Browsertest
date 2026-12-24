@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="safari_light_canvas">#FFF5F5F7</color>
+    <color name="safari_dark_canvas">#FF0B0B0C</color>
+    <color name="safari_black">#FF000000</color>
+    <color name="safari_white">#FFFFFFFF</color>
+</resources>

@@ -1,0 +1,28 @@
+<resources>
+    <string name="app_name">GlassBrowser WebKit Preview</string>
+    <string name="cd_back">戻る</string>
+    <string name="cd_forward">進む</string>
+    <string name="cd_reload">再読み込み</string>
+    <string name="cd_stop_loading">読み込みを停止</string>
+    <string name="cd_share">共有とメニュー</string>
+    <string name="cd_tabs">タブ一覧</string>
+    <string name="cd_search">検索またはWebサイト名を入力</string>
+    <string name="cd_bookmarks">ブックマーク</string>
+    <string name="cd_reader">リーダー表示</string>
+    <string name="cd_new_tab">新規タブ</string>
+    <string name="cd_close_tab">タブを閉じる</string>
+    <string name="cd_done">完了</string>
+    <string name="cd_clear">クリア</string>
+    <string name="cd_find_prev">前の一致</string>
+    <string name="cd_find_next">次の一致</string>
+    <string name="cd_debug_panel">モーション検証パネル</string>
+    <string name="placeholder_address">検索またはWebサイト名を入力</string>
+    <string name="action_cancel">キャンセル</string>
+    <string name="action_done">完了</string>
+    <string name="tab_group_personal">個人</string>
+    <string name="tab_group_design">デザイン調査</string>
+    <string name="tab_group_private">プライベート</string>
+    <string name="mode_demo">内蔵ビュー</string>
+    <string name="mode_webview">WebView</string>
+    <string name="mode_reader">リーダー</string>
+</resources>
