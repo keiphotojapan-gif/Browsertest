@@ -1122,3 +1122,108 @@ s=rep(s,"versionCode = 15","versionCode = 16")
 s=rep(s,'versionName = "4.2-webkit"','versionName = "4.3-webkit"')
 g.write_text(s,encoding="utf-8")
 print("GlassBrowser 4.3: measured native host before WPE surface construction.")
+
+
+# 4.4: the 4.3 trace confirms that the WPE host itself is attached and measured,
+# and onViewReady fires. The *nested* PageSurfaceView never gets a surface.
+# WPE adds that child asynchronously after AndroidView has already measured
+# its host. Reconcile the child's real layout once after onViewReady; do not
+# issue a navigation until Android has created the actual Surface.
+s=read("ui/components/WpeLiveContent.kt")
+s=rep(s,'                                if (active(view)) android.util.Log.i("GlassStartup", "WPE onViewReady")',r'''                                if (active(view)) {
+                                    android.util.Log.i("GlassStartup", "WPE onViewReady")
+                                    view.post {
+                                        if (active(view)) synchronizeNativeSurface(view)
+                                    }
+                                }''')
+s=rep(s,r'''            val deadline = android.os.SystemClock.elapsedRealtime() + 15000L
+            while (active(view) && !hasReadySurface(view) &&
+                android.os.SystemClock.elapsedRealtime() < deadline) delay(32L)''',r'''            val start = android.os.SystemClock.elapsedRealtime()
+            val deadline = start + 15000L
+            var retried = false
+            while (active(view) && !hasReadySurface(view) &&
+                android.os.SystemClock.elapsedRealtime() < deadline) {
+                if (!retried && android.os.SystemClock.elapsedRealtime() - start >= 1000L &&
+                    findNativeSurface(view) != null) {
+                    retried = true
+                    synchronizeNativeSurface(view)
+                }
+                delay(32L)
+            }''')
+s=rep(s,r'''                android.util.Log.e("GlassStartup", "WPE surface timeout: attached=" + view.isAttachedToWindow +
+                    " size=" + view.width + "x" + view.height + " children=" + view.childCount)''',r'''                android.util.Log.e("GlassStartup", "WPE surface timeout: " + describeNativeTree(view))''')
+s+=r'''
+
+/** WPE 0.3.3 adds its internal SurfaceView in a posted runnable.
+ * The Compose AndroidView host may have completed its measure/layout before
+ * that happens. Explicitly measure only the affected native subtree, using
+ * the existing host bounds. No size/inset changes to the Compose layout.
+ */
+private fun synchronizeNativeSurface(view: WPEView) {
+    val host = view.parent as? FrameLayout ?: return
+    val surface = findNativeSurface(view) ?: return
+    val width = host.width
+    val height = host.height
+    if (!host.isAttachedToWindow || !view.isAttachedToWindow ||
+        !view.isShown || width <= 0 || height <= 0) return
+    if (surface.holder.surface.isValid && surface.width > 0 && surface.height > 0) return
+    android.util.Log.i("GlassStartup", "Surface before layout: " + describeNativeTree(view))
+    // Use the attachment lifecycle on Android 14+ for this visible page, so a
+    // transient visibility change during keyboard/chrome motion does not tear
+    // down the native buffer. The surface is still released on detachment.
+    if (android.os.Build.VERSION.SDK_INT >= 34) {
+        surface.setSurfaceLifecycle(android.view.SurfaceView.SURFACE_LIFECYCLE_FOLLOWS_ATTACHMENT)
+    }
+    surface.layoutParams = FrameLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+    surface.forceLayout()
+    view.forceLayout()
+    host.forceLayout()
+    val exactWidth = View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY)
+    val exactHeight = View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY)
+    host.measure(exactWidth, exactHeight)
+    host.layout(host.left, host.top, host.left + width, host.top + height)
+    // Ensure the late-added child has a frame, not merely a measured size.
+    if (surface.width <= 0 || surface.height <= 0) {
+        view.measure(exactWidth, exactHeight)
+        view.layout(0, 0, width, height)
+        if (surface.width <= 0 || surface.height <= 0) {
+            surface.measure(exactWidth, exactHeight)
+            surface.layout(0, 0, width, height)
+        }
+    }
+    host.requestLayout()
+    host.rootView.requestLayout()
+    host.rootView.postInvalidateOnAnimation()
+    android.util.Log.i("GlassStartup", "Surface after layout: " + describeNativeTree(view))
+}
+
+private fun findNativeSurface(view: View): android.view.SurfaceView? {
+    if (view is android.view.SurfaceView) return view
+    if (view is ViewGroup) for (i in 0 until view.childCount) {
+        findNativeSurface(view.getChildAt(i))?.let { return it }
+    }
+    return null
+}
+
+private fun describeNativeTree(view: View): String {
+    val surface = findNativeSurface(view)
+    fun state(v: View): String = v.javaClass.simpleName +
+        "{size=" + v.width + "x" + v.height +
+        ", measured=" + v.measuredWidth + "x" + v.measuredHeight +
+        ", attached=" + v.isAttachedToWindow + ", shown=" + v.isShown +
+        ", visibility=" + v.visibility + ", windowVisibility=" + v.windowVisibility +
+        ", hardware=" + v.isHardwareAccelerated + "}"
+    return state(view) + " / " + (surface?.let {
+        state(it) + ", valid=" + it.holder.surface.isValid
+    } ?: "no SurfaceView")
+}
+'''
+write("ui/components/WpeLiveContent.kt",s)
+
+g=root/"app/build.gradle.kts"
+s=g.read_text(encoding="utf-8")
+s=rep(s,"versionCode = 16","versionCode = 17")
+s=rep(s,'versionName = "4.3-webkit"','versionName = "4.4-webkit"')
+g.write_text(s,encoding="utf-8")
+print("GlassBrowser 4.4: reconcile the late-added WPE SurfaceView layout.")
