@@ -16,6 +16,7 @@ p=runtime/"WKWebView.h"
 patch(p,"    bool m_isFullscreenRequested = false;","""    std::shared_ptr<bool> m_glassAlive = std::make_shared<bool>(true);
     bool m_glassEnabled = false;
     bool m_glassBusy = false;
+    bool m_glassSuperseded = false;
     int64_t m_glassLast = 0;
     bool m_isFullscreenRequested = false;""")
 p=runtime/"WKWebView.cpp"
@@ -32,8 +33,8 @@ patch(p,"        m_renderer.reset();","        *m_glassAlive = false;\n        m
 # completion. Additional incoming frames are dropped, not queued out of order.
 # A frame-complete signal is sent for each dropped frame so WPE can progress.
 patch(p,"            m_renderer->commitBuffer(scopedBuffer, scopedFenceFD);",'''            if (m_glassBusy) {
-                WPEAndroidViewBackend_dispatchReleaseBuffer(m_viewBackend, buffer);
-                WPEAndroidViewBackend_dispatchFrameComplete(m_viewBackend);
+                m_glassSuperseded = true;
+                m_renderer->commitBuffer(scopedBuffer, scopedFenceFD);
                 return;
             }
             const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -49,6 +50,7 @@ patch(p,"            m_renderer->commitBuffer(scopedBuffer, scopedFenceFD);",'''
                     [](WebKitWebView* v) { g_object_unref(v); });
                 auto* backend = m_viewBackend;
                 m_glassBusy = true;
+                m_glassSuperseded = false;
                 m_glassLast = now;
                 if (GlassGpu::submit(scopedBuffer->buffer(), scopedFenceFD->get(),
                     [this, alive, renderer, java, scopedBuffer, scopedFenceFD, keepView, backend](GlassGpu::Buffer result) {
@@ -59,6 +61,11 @@ patch(p,"            m_renderer->commitBuffer(scopedBuffer, scopedFenceFD);",'''
                         m_glassBusy = false;
                         auto target = renderer.lock();
                         if (!target) {
+                            WPEAndroidViewBackend_dispatchReleaseBuffer(backend, scopedBuffer->wpeBuffer());
+                            WPEAndroidViewBackend_dispatchFrameComplete(backend);
+                            return;
+                        }
+                        if (m_glassSuperseded) {
                             WPEAndroidViewBackend_dispatchReleaseBuffer(backend, scopedBuffer->wpeBuffer());
                             WPEAndroidViewBackend_dispatchFrameComplete(backend);
                             return;
