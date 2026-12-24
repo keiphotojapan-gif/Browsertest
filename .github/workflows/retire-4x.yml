@@ -1,0 +1,181 @@
+name: Retire legacy GlassBrowser 4.x after verification
+on:
+  push:
+    branches: [next/5.0-source]
+    paths: ['.github/workflows/retire-4x.yml']
+permissions:
+  contents: read
+concurrency:
+  group: retire-glassbrowser-4x
+  cancel-in-progress: false
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    outputs:
+      sha: ${{ steps.source.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Create 5.0 foundation from the verified direct source
+        id: source
+        run: |
+          set -euo pipefail
+          test -f gradlew
+          test ! -f GlassBrowser_3.0_Safari_source.zip
+          test ! -d scripts
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("app/build.gradle.kts")
+          s=p.read_text()
+          assert s.count('versionName = "4.4-webkit"')==1
+          assert s.count("versionCode = 17")==1
+          p.write_text(s.replace('versionName = "4.4-webkit"','versionName = "5.0-foundation-preview"').replace("versionCode = 17","versionCode = 18"))
+          p=Path(".github/workflows/build.yml")
+          s=p.read_text()
+          a=s.index("  source:\n")
+          b=s.index("  build:\n",a)
+          s=s[:a]+s[b:]
+          s=s.replace("    needs: source\n","")
+          s=s.replace("      - uses: actions/checkout@v4\n        with:\n          ref: ${{ needs.source.outputs.sha }}\n","      - uses: actions/checkout@v4\n")
+          s=s.replace("branches: [next/5.0-source]","branches: [main, next/5.0-source]")
+          s=s.replace("name: GlassBrowser direct-source migration and build","name: GlassBrowser direct-source build and smoke")
+          s=s.replace("GlassBrowser-4.4-direct-source-arm64","GlassBrowser-5.0-foundation-arm64")
+          assert "unzip -q" not in s and "needs.source" not in s
+          p.write_text(s)
+          p=Path("docs/SOURCE_MIGRATION.md")
+          p.write_text("# GlassBrowser 5.0 foundation\n\nDirect Gradle sources in app/ and gradle/ are the build inputs. No ZIP or migration scripts are needed. The verified 4.4 source was the migration origin; the 5.0 foundation keeps its WebKit-only rendering and UI. The experimental native GPU integration is separate and is not claimed as implemented in this build.\n")
+          PY
+          git rm .github/workflows/webkit-smoke.yml .github/workflows/retire-4x.yml
+          git add app/build.gradle.kts .github/workflows/build.yml docs/SOURCE_MIGRATION.md
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Retire 4.x build paths and establish 5.0 direct-source foundation"
+          git push origin HEAD:refs/heads/next/5.0-source
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+  build:
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools'
+      - run: sdkmanager 'platforms;android-37.0' 'build-tools;36.0.0'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build ARM64 foundation APK
+        run: |
+          test ! -f GlassBrowser_3.0_Safari_source.zip
+          test ! -d scripts
+          bash gradlew --no-daemon :app:testDebugUnitTest :app:assembleRelease :app:assembleDebugAndroidTest -PglassPreviewSigning=true -PglassAbi=arm64-v8a
+          python3 - <<'PY'
+          import zipfile
+          with zipfile.ZipFile("app/build/outputs/apk/release/app-release.apk") as z:
+              assert "lib/arm64-v8a/libWPEAndroidRuntime.so" in z.namelist()
+              assert any(n.startswith("lib/arm64-v8a/libWPEWebKit") for n in z.namelist())
+              assert z.testzip() is None
+          PY
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging app/build/outputs/apk/release/app-release.apk | grep "versionName='5.0-foundation-preview'"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GlassBrowser-5.0-foundation-arm64
+          path: app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+  smoke:
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools'
+      - run: sdkmanager 'platforms;android-37.0' 'build-tools;36.0.0'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          ram-size: 3072M
+          emulator-boot-timeout: 300
+          disable-animations: false
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          script: bash tools/run_webkit_smoke.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: GlassBrowser-5.0-foundation-diagnostics
+          path: |
+            diagnostics/
+            app/build/reports/androidTests/
+            app/build/outputs/androidTest-results/
+          if-no-files-found: warn
+  retire:
+    needs: [prepare, build, smoke]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          fetch-depth: 0
+      - name: Promote verified direct source, then remove obsolete versions
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git fetch origin main next/5.0-source
+          test "$(git rev-parse origin/next/5.0-source)" = "$(git rev-parse HEAD)"
+          git merge-base --is-ancestor origin/main HEAD
+          git push origin HEAD:refs/heads/main
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$(git rev-parse HEAD)"
+          if [ -n "$(git ls-remote origin refs/heads/stable/4.4)" ]; then
+            git push origin --delete stable/4.4
+          fi
+          # Only version-4 APK artifacts, releases and version tags are removed.
+          # Preserve unrelated assets, test logs, other branches and Git history.
+          repo="$GITHUB_REPOSITORY"
+          gh api --paginate "repos/$repo/actions/artifacts?per_page=100" --jq '.artifacts[] | select(.name|test("^GlassBrowser[-_]4[._-]";"i")) | [.id,.name] | @tsv' > /tmp/old-apks
+          while IFS=$'\t' read -r id name; do
+            [ -n "$id" ] || continue
+            gh api -X DELETE "repos/$repo/actions/artifacts/$id"
+            echo "Deleted APK artifact: $name ($id)"
+          done < /tmp/old-apks
+          gh api --paginate "repos/$repo/releases?per_page=100" --jq '.[] | select(.tag_name|test("^v?4\\.[0-9]+(\\.[0-9]+)?([-._][A-Za-z0-9._-]+)?$";"i")) | [.id,.tag_name] | @tsv' > /tmp/old-releases
+          while IFS=$'\t' read -r id tag; do
+            [ -n "$id" ] || continue
+            gh api -X DELETE "repos/$repo/releases/$id"
+            echo "Deleted 4.x release: $tag"
+          done < /tmp/old-releases
+          gh api --paginate "repos/$repo/tags?per_page=100" --jq '.[] | select(.name|test("^v?4\\.[0-9]+(\\.[0-9]+)?([-._][A-Za-z0-9._-]+)?$";"i")) | .name' > /tmp/old-tags
+          while IFS= read -r tag; do
+            [ -n "$tag" ] || continue
+            git push origin ":refs/tags/$tag"
+            echo "Deleted 4.x tag: $tag"
+          done < /tmp/old-tags
+          test -z "$(git ls-remote origin refs/heads/stable/4.4)"
+          test -z "$(gh api --paginate "repos/$repo/actions/artifacts?per_page=100" --jq '.artifacts[] | select(.name|test("^GlassBrowser[-_]4[._-]";"i")) | .id')"
+          echo "Legacy 4.x distribution cleanup verified."
