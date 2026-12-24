@@ -39,7 +39,7 @@ jobs:
           b=s.index("  build:\n",a)
           s=s[:a]+s[b:]
           s=s.replace("    needs: source\n","")
-          s=s.replace("      - uses: actions/checkout@v4\n        with:\n          ref: ${{ needs.source.outputs.sha }}\n","      - uses: actions/checkout@v4\n")
+          s=s.replace("      - uses: actions/checkout@v4\n        with:\n          ref: "+chr(36)+"{{ needs.source.outputs.sha }}\n","      - uses: actions/checkout@v4\n")
           s=s.replace("branches: [next/5.0-source]","branches: [main, next/5.0-source]")
           s=s.replace("name: GlassBrowser direct-source migration and build","name: GlassBrowser direct-source build and smoke")
           s=s.replace("GlassBrowser-4.4-direct-source-arm64","GlassBrowser-5.0-foundation-arm64")
