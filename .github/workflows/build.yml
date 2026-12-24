@@ -1,8 +1,8 @@
-name: GlassBrowser direct-source migration and build
+name: GlassBrowser direct-source build and smoke
 on:
   workflow_dispatch:
   push:
-    branches: [next/5.0-source]
+    branches: [main]
     paths:
       - 'app/**'
       - 'gradle/**'
@@ -17,79 +17,11 @@ concurrency:
   group: direct-source-${{ github.ref }}
   cancel-in-progress: false
 jobs:
-  source:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: write
-    outputs:
-      sha: ${{ steps.materialize.outputs.sha }}
-    steps:
-      - uses: actions/checkout@v4
-      - name: Materialize 4.4 once and commit normal Gradle source tree
-        id: materialize
-        shell: bash
-        run: |
-          set -euo pipefail
-          test "$GITHUB_REF" = refs/heads/next/5.0-source
-          if [ ! -f gradlew ]; then
-            work="$(mktemp -d)"
-            trap 'rm -rf "$work"' EXIT
-            unzip -q GlassBrowser_3.0_Safari_source.zip -d "$work"
-            python3 scripts/prepare_webkit.py "$work"
-            python3 scripts/stabilize_webkit.py "$work"
-            python3 scripts/optimize_webkit.py "$work"
-            python3 scripts/restructure_webkit.py "$work"
-            grep -F 'versionName = "4.4-webkit"' "$work/app/build.gradle.kts"
-            test -f "$work/app/src/main/java/com/example/engine/WebKitSession.kt"
-            test -f "$work/app/src/main/java/com/example/ui/SafariBrowserScreen.kt"
-            if grep -R -nE 'import android\.webkit\.WebView|TabWebViewPool|LiveWebViewContent\(' "$work/app/src/main/java"; then
-              echo "Unexpected legacy renderer"; exit 1
-            fi
-            cp -a "$work/app" "$work/gradle" "$work/gradlew" "$work/build.gradle.kts" \
-              "$work/settings.gradle.kts" "$work/gradle.properties" "$work/.gitignore" .
-            chmod +x gradlew
-            mkdir -p tools docs
-            sed 's|cd "$GITHUB_WORKSPACE/project"|cd "$GITHUB_WORKSPACE"|' scripts/run_webkit_smoke.sh > tools/run_webkit_smoke.sh
-            chmod +x tools/run_webkit_smoke.sh
-            printf '\n*.jks\n*.keystore\n**/build/\n/native-output/\n/native-deps/\n' >> .gitignore
-            cat > docs/SOURCE_MIGRATION.md <<'EOF'
-          # Direct-source baseline
-
-          This branch materializes the 4.4 WebKit application from
-          071bc77221fde65e393da67654b19d6a076d5798, without intentionally
-          changing its UI, features, package identifier, or engine dependency.
-
-          Normal builds use the tracked app and Gradle sources directly.
-          Old ZIP and migration scripts remain available in stable/4.4.
-          The unverified native GPU experiment remains in next/5.0-gpu
-          and is not mixed into this baseline.
-
-          Build: bash gradlew --no-daemon :app:testDebugUnitTest :app:assembleRelease -PglassPreviewSigning=true -PglassAbi=arm64-v8a
-          EOF
-            git rm -r -- GlassBrowser_3.0_Safari_source.zip scripts
-            git add -- app gradle gradlew build.gradle.kts settings.gradle.kts gradle.properties .gitignore tools docs/SOURCE_MIGRATION.md
-            if git diff --cached --name-only --diff-filter=ACM | grep -Ei '(^|/)(local\.properties|\.env|[^/]+\.(jks|keystore|pem|p12))$'; then
-              echo "Refusing to commit local or signing secrets"; exit 1
-            fi
-            git diff --cached --stat
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git commit -m "Materialize 4.4 WebKit source as direct Gradle project"
-            git push origin HEAD:refs/heads/next/5.0-source
-          fi
-          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-          test ! -f GlassBrowser_3.0_Safari_source.zip
-          test ! -d scripts
-          git ls-files app gradle | wc -l
   build:
-    needs: source
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.source.outputs.sha }}
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -117,17 +49,14 @@ jobs:
           PY
       - uses: actions/upload-artifact@v4
         with:
-          name: GlassBrowser-4.4-direct-source-arm64
+          name: GlassBrowser-current-arm64
           path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
   smoke:
-    needs: source
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.source.outputs.sha }}
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
