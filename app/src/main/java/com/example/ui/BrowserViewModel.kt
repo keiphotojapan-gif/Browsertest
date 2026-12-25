@@ -50,6 +50,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import java.util.UUID
 
@@ -167,6 +170,30 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private var persistJob: Job? = null
 
     init {
+        // A dead network process or missing callback must not leave the chrome
+        // showing a permanent progress bar. Never call a possibly stuck native
+        // engine synchronously from this watchdog.
+        viewModelScope.launch {
+            uiState.map { state ->
+                if (state.isLoading && state.activeTab.renderMode == RenderMode.LiveWebView)
+                    Triple(state.activeTab.id, state.activeTab.currentUrl, state.webViewEpoch)
+                else null
+            }.distinctUntilChanged().collectLatest { request ->
+                if (request == null) return@collectLatest
+                com.example.engine.StartupDiagnostics.mark(application, "WebKit navigation loading")
+                delay(45_000L)
+                val state = uiState.value
+                if (state.isLoading && request == Triple(state.activeTab.id, state.activeTab.currentUrl, state.webViewEpoch)) {
+                    com.example.engine.StartupDiagnostics.mark(application, "WebKit navigation timeout")
+                    _uiState.update {
+                        it.copy(isLoading = false, showProgressBar = false, loadProgress = 0f,
+                            pageLoadState = PageLoadState.Error(request.second, -8, "読み込みがタイムアウトしました。再読み込みしてください。", true),
+                            toastMessage = "読み込みがタイムアウトしました。再読み込みしてください。")
+                    }
+                    scheduleToastClear()
+                }
+            }
+        }
         // Hydrate persisted state asynchronously off the main thread
         viewModelScope.launch {
             val saved = persistence.loadAsync() ?: return@launch

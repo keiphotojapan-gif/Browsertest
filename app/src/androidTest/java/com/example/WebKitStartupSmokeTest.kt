@@ -35,6 +35,38 @@ class WebKitStartupSmokeTest {
         return false
     }
 
+    @Test fun liveHttpsNavigationWithoutSyntheticHtml() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        compose.waitUntil(30_000L) {
+            compose.onAllNodesWithTag("address_bar_pill", useUnmergedTree = true)
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithTag("address_bar_pill", useUnmergedTree = true).performClick()
+        compose.onNodeWithTag("address_search_input", useUnmergedTree = true)
+            .performTextInput("https://example.com/")
+        compose.onNodeWithTag("address_search_input", useUnmergedTree = true).performImeAction()
+        // Unlike the offline fixture test, do not stop or replace this HTTPS load.
+        compose.waitUntil(60_000L) {
+            var ready = false
+            instrumentation.runOnMainSync {
+                val view = webKit(compose.activity.window.decorView)
+                ready = view != null && surfaceReady(view) && view.progress == 100 &&
+                    view.title?.contains("Example Domain", ignoreCase = true) == true
+            }
+            ready
+        }
+        val done = CountDownLatch(1)
+        val ok = AtomicBoolean(false)
+        instrumentation.runOnMainSync {
+            checkNotNull(webKit(compose.activity.window.decorView)).evaluateJavascript(
+                "document.body.innerText.includes('Example Domain')", { value ->
+                    ok.set(value?.contains("true") == true); done.countDown()
+                })
+        }
+        assertTrue("Live HTTPS DOM response timed out", done.await(10L, TimeUnit.SECONDS))
+        assertTrue("Live HTTPS page did not render real content", ok.get())
+    }
+
     @Test fun coldStartAndSearchSubmission() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         compose.waitUntil(30_000L) {
@@ -84,6 +116,7 @@ class WebKitStartupSmokeTest {
         assertTrue("JavaScript result timed out", callback.await(10L, TimeUnit.SECONDS))
         assertTrue("Native WebKit DOM verification failed", ok.get())
 
+        if (BuildConfig.GLASS_GPU_EXPERIMENTAL) {
         // Prove that the actual browser backdrop consumes GPU-backed frames.
         // The page animation creates new native frames without network access.
         val initial = com.example.engine.GpuBackdropMetrics.frames.get()
@@ -115,6 +148,9 @@ class WebKitStartupSmokeTest {
                 compose.activity.window.removeOnFrameMetricsAvailableListener(listener)
             }
             worker.quitSafely()
+        }
+        } else {
+            assertEquals("Recovery must not use experimental GPU frame tap", 0L, com.example.engine.GpuBackdropMetrics.frames.get())
         }
         compose.onNodeWithTag("address_bar_pill", useUnmergedTree = true).performClick()
         compose.onNodeWithTag("address_search_input", useUnmergedTree = true).assertExists()

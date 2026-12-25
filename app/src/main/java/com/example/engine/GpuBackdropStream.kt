@@ -31,7 +31,7 @@ internal class GpuBackdropStream {
     private val latest = MutableStateFlow<GpuBackdropFrame?>(null)
     val frame = latest.asStateFlow()
     private var active: WeakReference<WPEView>? = null
-    private var enabled = true
+    private var enabled = false
     private var powerSave = false
     private var lastAccepted = 0L
     private var subscription = 0L
@@ -53,8 +53,9 @@ internal class GpuBackdropStream {
     }
 
     fun configure(capture: Boolean, save: Boolean) {
-        if (capture == enabled && save == powerSave) return
-        enabled = capture
+        val allowed = capture && com.example.BuildConfig.GLASS_GPU_EXPERIMENTAL
+        if (allowed == enabled && save == powerSave) return
+        enabled = allowed
         powerSave = save
         install()
     }

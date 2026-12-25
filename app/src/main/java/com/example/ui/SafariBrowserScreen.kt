@@ -1,6 +1,7 @@
 package com.example.ui
 
 import com.example.engine.GpuBackdropMetrics
+import com.example.engine.WpeSurfaceSampler
 import androidx.compose.foundation.Canvas
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -362,7 +363,7 @@ fun SafariBrowserScreen(
                     themeTint = themeTint,
                     refresh = glassRefresh,
                     captureEnabled = refreshGlass,
-                    capturePaused = hasOverlayOpen || focusedWebInput != null || pendingPermission != null || state.toastMessage != null || state.developerPanelVisible,
+                    capturePaused = state.isLoading || hasOverlayOpen || focusedWebInput != null || pendingPermission != null || state.toastMessage != null || state.developerPanelVisible,
                     powerSave = glassPowerSave,
                     topGuardPx = with(density) { topContentClearance.roundToPx() },
                     bottomGuardPx = with(density) { (navBarBottom + (expandedDockHeight + SafariPhysics.BOTTOM_DOCK_OUTER_PADDING_DP * 2f + 20f).dp).roundToPx() },
@@ -1063,6 +1064,11 @@ private fun LivePageGlassBackdrop(
     topGuardPx: Int,
     bottomGuardPx: Int,
 ) {
+    if (!BuildConfig.GLASS_GPU_EXPERIMENTAL) {
+        SafePageGlassBackdrop(viewModel, tabId, url, epoch, backdrop,
+            themeTint, refresh, captureEnabled, capturePaused, powerSave)
+        return
+    }
     val controller = viewModel.webViewController
     val frame by controller.glassFrame.collectAsStateWithLifecycle()
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
@@ -1107,6 +1113,73 @@ private fun LivePageGlassBackdrop(
                 dstSize = IntSize(rect.width(), rect.height()),
             )
             GpuBackdropMetrics.drawnSequence.set(current.sequence)
+        }
+    }
+}
+
+
+/** Compatibility path: keep the same Kyant glass layer, never hold a producer
+ * buffer or block WebKit's SurfaceControl presentation on a GPU fence. */
+@Composable
+private fun SafePageGlassBackdrop(
+    viewModel: BrowserViewModel,
+    tabId: String,
+    url: String,
+    epoch: Int,
+    backdrop: LayerBackdrop,
+    themeTint: Color,
+    refresh: MutableSharedFlow<Unit>,
+    captureEnabled: Boolean,
+    capturePaused: Boolean,
+    powerSave: Boolean,
+) {
+    val controller = viewModel.webViewController
+    var sample by remember(tabId, url, epoch) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(controller) {
+        controller.setGlassCaptureEnabled(false)
+        onDispose { controller.setGlassCaptureEnabled(false) }
+    }
+    LaunchedEffect(tabId, url, epoch, captureEnabled, capturePaused, powerSave, themeTint, lifecycle) {
+        if (!captureEnabled) { sample = null; return@LaunchedEffect }
+        if (capturePaused) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+            delay(400)
+            val events = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
+            val listener = launch { refresh.collect { events.trySend(Unit) } }
+            try {
+                while (kotlinx.coroutines.currentCoroutineContext().isActive) {
+                    val state = viewModel.uiState.value
+                    val view = controller.getWpe()
+                    if (view != null && view.isAttachedToWindow && view.isShown &&
+                        view.windowVisibility == android.view.View.VISIBLE &&
+                        state.activeTab.id == tabId && state.activeTab.currentUrl == url &&
+                        state.webViewEpoch == epoch && !state.isLoading &&
+                        !state.isAddressBarExpanded && !state.isTabSwitcherOpen &&
+                        !state.isShareSheetOpen && !state.isBookmarksSheetOpen && !state.isFindBarOpen &&
+                        view.url?.trimEnd('/') == url.trimEnd('/')) {
+                        val next = WpeSurfaceSampler.capture(view, themeTint.toArgb())
+                        if (next != null) {
+                            val now = viewModel.uiState.value
+                            if (controller.getWpe() === view && now.activeTab.id == tabId &&
+                                now.activeTab.currentUrl == url && now.webViewEpoch == epoch && !now.isLoading &&
+                                !now.isAddressBarExpanded && !now.isTabSwitcherOpen &&
+                                !now.isShareSheetOpen && !now.isBookmarksSheetOpen && !now.isFindBarOpen) {
+                                sample = next
+                            } else next.recycle()
+                        }
+                    }
+                    // Conflated wakeups, at most 4 samples/sec; 1 Hz on static pages.
+                    delay(if (powerSave) 500L else 250L)
+                    kotlinx.coroutines.withTimeoutOrNull(750L) { events.receive() }
+                }
+            } finally { listener.cancel(); events.close() }
+        }
+    }
+    Box(Modifier.fillMaxSize().layerBackdrop(backdrop).background(themeTint)) {
+        sample?.let { bitmap ->
+            Image(remember(bitmap) { bitmap.asImageBitmap() }, null,
+                contentScale = ContentScale.FillBounds, modifier = Modifier.fillMaxSize())
         }
     }
 }

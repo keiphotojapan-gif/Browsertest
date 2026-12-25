@@ -76,7 +76,9 @@ class DiagnosticsActivity : ComponentActivity() {
     }
 
     private fun collectReport(): String = buildString {
-        append("GlassBrowser 4.1 diagnostic\n")
+        append("GlassBrowser ").append(com.example.BuildConfig.VERSION_NAME).append(" diagnostic\n")
+        append("Experimental GPU: ").append(com.example.BuildConfig.GLASS_GPU_EXPERIMENTAL).append('\n')
+        append("Last stage: ").append(getSharedPreferences("engine_diagnostics", MODE_PRIVATE).getString("stage", "unknown")).append('\n')
         append("Android API ").append(android.os.Build.VERSION.SDK_INT)
             .append(" / ").append(android.os.Build.MANUFACTURER).append(" ")
             .append(android.os.Build.MODEL).append('\n')

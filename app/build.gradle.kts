@@ -14,8 +14,10 @@ android {
       abiFilters += providers.gradleProperty("glassAbi").orElse("arm64-v8a").get()
     }
     targetSdk = 37
-    versionCode = 18
-    versionName = "5.0-gpu-preview"
+    versionCode = 19
+    versionName = "5.0.1-webkit-recovery"
+    // The experimental frame tap must not gate page presentation on real devices.
+    buildConfigField("boolean", "GLASS_GPU_EXPERIMENTAL", providers.gradleProperty("glassExperimentalGpu").orElse("false").get().toBoolean().toString())
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

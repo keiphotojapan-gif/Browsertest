@@ -9,4 +9,6 @@ trap collect EXIT
 timeout 15s adb logcat -c
 cd "$GITHUB_WORKSPACE"
 timeout --kill-after=15s 8m bash gradlew --no-daemon :app:connectedDebugAndroidTest -PglassAbi=x86_64 -Pandroid.testInstrumentationRunnerArguments.class=com.example.BareWebKitSmokeTest
-timeout --kill-after=15s 8m bash gradlew --no-daemon :app:connectedDebugAndroidTest -PglassAbi=x86_64 -Pandroid.testInstrumentationRunnerArguments.class=com.example.WebKitStartupSmokeTest
+timeout --kill-after=15s 8m bash gradlew --no-daemon :app:connectedDebugAndroidTest -PglassAbi=x86_64 -PglassExperimentalGpu=false -Pandroid.testInstrumentationRunnerArguments.class=com.example.WebKitStartupSmokeTest
+# Keep the experimental path exercised separately; the distributed APK uses recovery mode.
+timeout --kill-after=15s 8m bash gradlew --no-daemon :app:connectedDebugAndroidTest -PglassAbi=x86_64 -PglassExperimentalGpu=true -Pandroid.testInstrumentationRunnerArguments.class=com.example.WebKitStartupSmokeTest
