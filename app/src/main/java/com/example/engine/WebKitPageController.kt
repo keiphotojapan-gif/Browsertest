@@ -9,6 +9,11 @@ class WebKitPageController {
     private var ref: WeakReference<WPEView>? = null
     private var findQuery = ""
     private val session = WebKitSession()
+    private val gpuBackdrop = GpuBackdropStream()
+    val glassFrame = gpuBackdrop.frame
+    fun setGlassCaptureEnabled(enabled: Boolean, powerSave: Boolean = false) =
+        gpuBackdrop.configure(enabled, powerSave)
+
     fun createPage(context: android.content.Context): WPEView = session.createPage(context)
     fun releasePage(view: WPEView) {
         detachWpe(view)
@@ -17,8 +22,12 @@ class WebKitPageController {
     fun releaseIdleSession() = session.releaseIdle()
     fun close() = session.close()
 
-    fun attachWpe(view: WPEView) { ref = WeakReference(view) }
+    fun attachWpe(view: WPEView) {
+        ref = WeakReference(view)
+        gpuBackdrop.attach(view)
+    }
     fun detachWpe(view: WPEView) {
+        gpuBackdrop.detach(view)
         if (ref?.get() === view) ref = null
     }
     fun getWpe(): WPEView? = ref?.get()

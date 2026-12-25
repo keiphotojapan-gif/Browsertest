@@ -30,6 +30,7 @@ internal class WebKitSession {
         if (!pages.remove(view)) return
         // Never deliver stale callbacks to another selected tab.
         try {
+            view.setGlassConsumer(null)
             view.setWPEChromeClient(null)
             view.setWPEViewClient(WPEViewClient())
             view.stopLoading()

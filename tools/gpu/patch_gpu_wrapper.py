@@ -24,13 +24,17 @@ patch(p,"    bool m_isFullscreenRequested = false;","""    std::shared_ptr<bool>
     bool m_glassBusy = false;
     bool m_glassSuperseded = false;
     int64_t m_glassLast = 0;
+    uint64_t m_glassGeneration = 0;
     bool m_isFullscreenRequested = false;""")
 p=runtime/"WKWebView.cpp"
 patch(p,'#include "Logging.h"','#include "Logging.h"\n#include "GpuFrameTap.h"\n#include <android/hardware_buffer_jni.h>\n#include <chrono>')
 patch(p,"    static void nativeClose(JNIEnv* env, jobject obj, jlong wkWebViewPtr) noexcept;","""    static void nativeClose(JNIEnv* env, jobject obj, jlong wkWebViewPtr) noexcept;
     static void nativeGlassEnabled(JNIEnv*, jobject, jlong ptr, jboolean enabled) noexcept {
         auto* view = reinterpret_cast<WKWebView*>(ptr);
-        if (view) view->m_glassEnabled = enabled;
+        if (view && view->m_glassEnabled != (enabled == JNI_TRUE)) {
+            view->m_glassEnabled = enabled == JNI_TRUE;
+            ++view->m_glassGeneration;
+        }
     }""")
 patch(p,'        JNI::NativeMethod<void(jlong)>("nativeClose", JNIWKWebViewCache::nativeClose),','''        JNI::NativeMethod<void(jlong)>("nativeClose", JNIWKWebViewCache::nativeClose),
         JNI::NativeMethod<void(jlong, jboolean)>("nativeGlassEnabled", JNIWKWebViewCache::nativeGlassEnabled),''')
@@ -47,6 +51,7 @@ patch(p,"            m_renderer->commitBuffer(scopedBuffer, scopedFenceFD);",'''
                 std::chrono::steady_clock::now().time_since_epoch()).count();
             if (m_glassEnabled && now - m_glassLast >= 50) {
                 auto alive = m_glassAlive;
+                const auto generation = m_glassGeneration;
                 auto renderer = std::weak_ptr<Renderer>(m_renderer);
                 auto java = m_webViewJavaInstance;
                 // Keep the WebKit backend alive across destruction of its page.
@@ -59,7 +64,7 @@ patch(p,"            m_renderer->commitBuffer(scopedBuffer, scopedFenceFD);",'''
                 m_glassSuperseded = false;
                 m_glassLast = now;
                 if (GlassGpu::submit(scopedBuffer->buffer(), scopedFenceFD->get(),
-                    [this, alive, renderer, java, scopedBuffer, scopedFenceFD, keepView, backend](GlassGpu::Buffer result) {
+                    [this, alive, renderer, java, scopedBuffer, scopedFenceFD, keepView, backend, generation](GlassGpu::Buffer result) {
                         (void)keepView; // Retains the backend through completion.
                         if (!*alive) {
                             WPEAndroidViewBackend_dispatchReleaseBuffer(backend, scopedBuffer->wpeBuffer());
@@ -78,7 +83,7 @@ patch(p,"            m_renderer->commitBuffer(scopedBuffer, scopedFenceFD);",'''
                             return;
                         }
                         target->commitBuffer(scopedBuffer, scopedFenceFD);
-                        if (!result || !m_glassEnabled) return;
+                        if (!result || !m_glassEnabled || generation != m_glassGeneration) return;
                         JNIEnv* env = JNI::getCurrentThreadJNIEnv();
                         jobject buffer = AHardwareBuffer_toHardwareBuffer(env, result.get());
                         if (!buffer) { if (env->ExceptionCheck()) env->ExceptionClear(); return; }

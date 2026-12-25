@@ -83,6 +83,39 @@ class WebKitStartupSmokeTest {
         }
         assertTrue("JavaScript result timed out", callback.await(10L, TimeUnit.SECONDS))
         assertTrue("Native WebKit DOM verification failed", ok.get())
+
+        // Prove that the actual browser backdrop consumes GPU-backed frames.
+        // The page animation creates new native frames without network access.
+        val initial = com.example.engine.GpuBackdropMetrics.frames.get()
+        val durations = java.util.concurrent.ConcurrentLinkedQueue<Long>()
+        val worker = android.os.HandlerThread("GlassFrameMetrics").apply { start() }
+        val listener = android.view.Window.OnFrameMetricsAvailableListener { _, metrics, _ ->
+            durations.add(metrics.getMetric(android.view.FrameMetrics.TOTAL_DURATION))
+        }
+        try {
+            instrumentation.runOnMainSync {
+                compose.activity.window.addOnFrameMetricsAvailableListener(
+                    listener, android.os.Handler(worker.looper))
+                checkNotNull(webKit(compose.activity.window.decorView)).evaluateJavascript(
+                    "let n=0; let t=setInterval(()=>{document.body.style.backgroundColor=n++%2?'red':'blue';if(n>280)clearInterval(t)},50)", null)
+            }
+            compose.waitUntil(25_000L) {
+                com.example.engine.GpuBackdropMetrics.frames.get() >= initial + 3 &&
+                    com.example.engine.GpuBackdropMetrics.drawnSequence.get() > initial
+            }
+            val ordered = durations.filter { it > 0 }.sorted()
+            val p95 = if (ordered.isEmpty()) -1.0 else
+                ordered[((ordered.size - 1) * 0.95).toInt()] / 1e6
+            android.util.Log.i("GlassPerf", "windowFrames=" + ordered.size +
+                " p95ms=" + p95 + " gpuFrames=" +
+                (com.example.engine.GpuBackdropMetrics.frames.get() - initial))
+            assertTrue("No window frame metrics", ordered.isNotEmpty())
+        } finally {
+            instrumentation.runOnMainSync {
+                compose.activity.window.removeOnFrameMetricsAvailableListener(listener)
+            }
+            worker.quitSafely()
+        }
         compose.onNodeWithTag("address_bar_pill", useUnmergedTree = true).performClick()
         compose.onNodeWithTag("address_search_input", useUnmergedTree = true).assertExists()
     }

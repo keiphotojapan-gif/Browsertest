@@ -117,7 +117,7 @@ private:
         GLuint textures[2]{}, fb[2]{};
         bool valid = images[0] != EGL_NO_IMAGE_KHR && images[1] != EGL_NO_IMAGE_KHR;
         if (valid) {
-            while (glGetError()!=GL_NO_ERROR) {}
+            for (int i=0; i<8 && glGetError()!=GL_NO_ERROR; ++i) {}
             glGenTextures(2,textures);
             glGenFramebuffers(2,fb);
             for (int i=0;i<2;++i) {

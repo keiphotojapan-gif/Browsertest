@@ -14,8 +14,8 @@ android {
       abiFilters += providers.gradleProperty("glassAbi").orElse("arm64-v8a").get()
     }
     targetSdk = 37
-    versionCode = 17
-    versionName = "4.4-webkit"
+    versionCode = 18
+    versionName = "5.0-gpu-preview"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -76,14 +76,13 @@ android {
 }
 
 dependencies {
-  val localWpeAar = providers.gradleProperty("glassWpeAar").orNull
-  if (localWpeAar != null) {
-    require(file(localWpeAar).isFile) { "Missing custom WPE AAR" }
-    implementation(files(localWpeAar))
-    implementation("androidx.annotation:annotation:1.9.1")
-  } else {
-    implementation("org.wpewebkit.wpeview:wpeview:0.3.3")
-  }
+  val abi = providers.gradleProperty("glassAbi").orElse("arm64-v8a").get()
+  val localWpeAar = rootProject.file(
+    providers.gradleProperty("glassWpeAar").orElse("native-output/$abi/wpeview-gpu.aar").get()
+  )
+  require(localWpeAar.isFile) { "Missing source-built WPE AAR: $localWpeAar" }
+  implementation(files(localWpeAar))
+  implementation("androidx.annotation:annotation:1.9.1")
   implementation(platform(libs.androidx.compose.bom))
   implementation(libs.androidx.activity.compose)
   implementation(libs.androidx.compose.material.icons.core)

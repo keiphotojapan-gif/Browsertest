@@ -1,6 +1,13 @@
 package com.example.ui
 
-import com.example.engine.WpeSurfaceSampler
+import com.example.engine.GpuBackdropMetrics
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import kotlin.math.roundToInt
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -355,7 +362,7 @@ fun SafariBrowserScreen(
                     themeTint = themeTint,
                     refresh = glassRefresh,
                     captureEnabled = refreshGlass,
-                    capturePaused = state.isLoading || hasOverlayOpen || focusedWebInput != null || pendingPermission != null || state.toastMessage != null || state.developerPanelVisible,
+                    capturePaused = hasOverlayOpen || focusedWebInput != null || pendingPermission != null || state.toastMessage != null || state.developerPanelVisible,
                     powerSave = glassPowerSave,
                     topGuardPx = with(density) { topContentClearance.roundToPx() },
                     bottomGuardPx = with(density) { (navBarBottom + (expandedDockHeight + SafariPhysics.BOTTOM_DOCK_OUTER_PADDING_DP * 2f + 20f).dp).roundToPx() },
@@ -1056,91 +1063,50 @@ private fun LivePageGlassBackdrop(
     topGuardPx: Int,
     bottomGuardPx: Int,
 ) {
-    var currentSample by remember(tabId, url, epoch) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    val controller = viewModel.webViewController
+    val frame by controller.glassFrame.collectAsStateWithLifecycle()
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(tabId, url, epoch, captureEnabled, capturePaused, powerSave, topGuardPx, bottomGuardPx, lifecycle) {
-        if (!captureEnabled) {
-            currentSample = null
-            return@LaunchedEffect
+    var origin by remember { mutableStateOf(IntOffset.Zero) }
+    DisposableEffect(controller, lifecycle, captureEnabled, capturePaused, powerSave) {
+        fun updateCapture() {
+            controller.setGlassCaptureEnabled(
+                captureEnabled && !capturePaused &&
+                    lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED),
+                powerSave,
+            )
         }
-        if (capturePaused) return@LaunchedEffect
-        lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
-            // Avoid sampling an overlay while its exit motion is still on screen.
-            kotlinx.coroutines.delay(350L)
-            var fastUntil = 0L
-            var backoffMs = 0L
-            val events = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
-            val collector = launch {
-                refresh.collect { events.trySend(Unit) }
-            }
-            try {
-                // No per-vsync polling while the page is idle. At most one copy
-                // is outstanding, and scroll updates do not queue bitmap jobs.
-                while (kotlinx.coroutines.currentCoroutineContext().isActive) {
-                    val latest = viewModel.uiState.value
-                    val webView = viewModel.webViewController.getWpe()
-                    val eligible = latest.activeTab.id == tabId &&
-                        latest.activeTab.currentUrl == url && latest.webViewEpoch == epoch &&
-                        !latest.isLoading && !latest.isTabSwitcherOpen &&
-                        !latest.isAddressBarExpanded && !latest.isShareSheetOpen &&
-                        !latest.isBookmarksSheetOpen && !latest.isFindBarOpen &&
-                        webView != null && webView.isAttachedToWindow && webView.isShown &&
-                        webView.windowVisibility == android.view.View.VISIBLE &&
-                        webView.url?.trimEnd('/') == url.trimEnd('/')
-                    if (!eligible || webView == null) {
-                        kotlinx.coroutines.delay(200L)
-                        continue
-                    }
-                    val start = SystemClock.elapsedRealtime()
-                    if (events.tryReceive().isSuccess) fastUntil = start + 400L
-                    val next = WpeSurfaceSampler.capture(webView, themeTint.toArgb())
-                    if (next != null) {
-                        val now = viewModel.uiState.value
-                        if (now.activeTab.id == tabId && now.activeTab.currentUrl == url &&
-                            now.webViewEpoch == epoch && !now.isLoading &&
-                            !now.isAddressBarExpanded && !now.isTabSwitcherOpen &&
-                            !now.isShareSheetOpen && !now.isBookmarksSheetOpen &&
-                            !now.isFindBarOpen && viewModel.webViewController.getWpe() === webView) {
-                            val prior = currentSample
-                            val changed = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                                prior == null || !prior.sameAs(next)
-                            }
-                            if (changed) currentSample = next else next.recycle()
-                        } else next.recycle()
-                    }
-                    val cost = SystemClock.elapsedRealtime() - start
-                    backoffMs = when {
-                        next == null -> 400L
-                        cost > 50L -> 200L
-                        cost > 25L -> 100L
-                        else -> 0L
-                    }
-                    val activeInterval = if (powerSave) 125L else 50L
-                    val nowMs = SystemClock.elapsedRealtime()
-                    if (nowMs < fastUntil) {
-                        kotlinx.coroutines.delay((maxOf(activeInterval, backoffMs) - cost).coerceAtLeast(8L))
-                    } else {
-                        // Dynamic pages/video still refresh at 1 Hz when idle.
-                        // A scroll event wakes the sampler early.
-                        val event = kotlinx.coroutines.withTimeoutOrNull(maxOf(1000L, backoffMs)) {
-                            events.receive()
-                        }
-                        if (event != null) fastUntil = SystemClock.elapsedRealtime() + 400L
-                        if (backoffMs > 0) kotlinx.coroutines.delay(backoffMs)
-                    }
-                }
-            } finally {
-                collector.cancel()
-                events.close()
-            }
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, _ -> updateCapture() }
+        lifecycle.addObserver(observer)
+        updateCapture()
+        onDispose {
+            lifecycle.removeObserver(observer)
+            controller.setGlassCaptureEnabled(false)
         }
     }
-    val sample = currentSample
-    Box(Modifier.fillMaxSize().layerBackdrop(backdrop).background(themeTint)) {
-        if (sample != null && !sample.isRecycled) {
-            val image = remember(sample) { sample.asImageBitmap() }
-            Image(bitmap = image, contentDescription = null,
-                contentScale = ContentScale.FillBounds, modifier = Modifier.fillMaxSize())
+
+    // The native SurfaceView stays outside Kyant's layer. Its GPU-only frame is
+    // recorded into a Compose Canvas at the real surface position, not stretched
+    // across the whole window. No PixelCopy or CPU bitmap comparison here.
+    Canvas(
+        Modifier.fillMaxSize()
+            .layerBackdrop(backdrop)
+            .background(themeTint)
+            .clipToBounds()
+            .onGloballyPositioned {
+                val pos = it.positionInWindow()
+                origin = IntOffset(pos.x.roundToInt(), pos.y.roundToInt())
+            }
+    ) {
+        val current = frame
+        if (captureEnabled && current != null &&
+            current.url.trimEnd('/') == url.trimEnd('/')) {
+            val rect = current.bounds
+            drawImage(
+                image = current.image,
+                dstOffset = IntOffset(rect.left - origin.x, rect.top - origin.y),
+                dstSize = IntSize(rect.width(), rect.height()),
+            )
+            GpuBackdropMetrics.drawnSequence.set(current.sequence)
         }
     }
 }
