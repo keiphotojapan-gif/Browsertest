@@ -8,7 +8,34 @@ collect() {
 trap collect EXIT
 timeout 15s adb logcat -c
 cd "$GITHUB_WORKSPACE"
-timeout --kill-after=15s 8m bash gradlew --no-daemon :app:connectedDebugAndroidTest -PglassAbi=x86_64 -Pandroid.testInstrumentationRunnerArguments.class=com.example.BareWebKitSmokeTest
-timeout --kill-after=15s 8m bash gradlew --no-daemon :app:connectedDebugAndroidTest -PglassAbi=x86_64 -PglassExperimentalGpu=false -Pandroid.testInstrumentationRunnerArguments.class=com.example.WebKitStartupSmokeTest
-# Keep the experimental path exercised separately; the distributed APK uses recovery mode.
-timeout --kill-after=15s 8m bash gradlew --no-daemon :app:connectedDebugAndroidTest -PglassAbi=x86_64 -PglassExperimentalGpu=true -Pandroid.testInstrumentationRunnerArguments.class=com.example.WebKitStartupSmokeTest
+PACKAGE=com.aistudio.glassbrowser.kxmpzq.webkit
+run_test() {
+  # Each instrumentation invocation starts a fresh process. The cold-start
+  # test must not inherit EngineRuntime.nativeReady from another test.
+  adb shell am force-stop "$PACKAGE"
+  timeout --kill-after=15s 8m bash gradlew --no-daemon :app:connectedDebugAndroidTest \
+    -PglassAbi=x86_64 "-PglassExperimentalGpu=$1" \
+    "-Pandroid.testInstrumentationRunnerArguments.class=$2"
+  sleep 2
+  mkdir -p "diagnostics/tests/$3"
+  cp -a app/build/outputs/androidTest-results/connected/debug/. "diagnostics/tests/$3/"
+}
+run_test false com.example.BareWebKitSmokeTest bare
+run_test false 'com.example.WebKitStartupSmokeTest#coldStartAndSearchSubmission' cold-start
+run_test false 'com.example.WebKitStartupSmokeTest#liveHttpsNavigationWithoutSyntheticHtml' live-https
+# Keep experimental GPU tests available, but do not make the compatibility
+# build depend on an experimental mode that is intentionally not distributed.
+if [ "${GLASS_TEST_EXPERIMENTAL_GPU:-false}" = true ]; then
+  run_test true 'com.example.WebKitStartupSmokeTest#coldStartAndSearchSubmission' experimental
+fi
+sleep 3
+collect
+# Catch auxiliary process native crashes even when instrumentation says PASS.
+if grep -E 'Fatal signal [0-9]+.*\(:WPE(Web|Network)Process[0-9]*\)' diagnostics/logcat.txt; then
+  echo "WebKit auxiliary process native crash detected" >&2
+  exit 1
+fi
+if grep -E 'ANR in com\.aistudio\.glassbrowser\.kxmpzq\.webkit' diagnostics/logcat.txt; then
+  echo "Browser ANR detected" >&2
+  exit 1
+fi

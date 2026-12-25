@@ -118,4 +118,13 @@ patch(p,"    private WKWebView wkWebView;","""    private WKWebView wkWebView;
         try { if (glassConsumer != null) glassConsumer.accept(buffer); }
         finally { buffer.close(); }
     }""")
+# Explicitly enforce recovery settings at service initialization, before
+# GStreamer and WebKit start; do not rely only on Application ordering.
+p=java/"wpe/services/WebProcessService.java"
+patch(p,'        envStrings.add("GST_REGISTRY_REUSE_PLUGIN_SCANNER");',
+'''        envStrings.add("WEBKIT_SKIA_ENABLE_CPU_RENDERING");
+        envStrings.add("1");
+        envStrings.add("GST_REGISTRY_FORK");
+        envStrings.add("no");
+        envStrings.add("GST_REGISTRY_REUSE_PLUGIN_SCANNER");''')
 print("Pinned WPE GPU wrapper patched")

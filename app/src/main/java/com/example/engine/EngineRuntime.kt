@@ -40,6 +40,10 @@ object EngineRuntime {
             if (name.startsWith("WPEWebProcess")) {
                 runCatching {
                     android.system.Os.setenv("GST_REGISTRY_FORK", "no", true)
+                    // WebKit's own SkiaGPUWorker crashed even with the glass tap off.
+                    // Use CPU tile rasterization; Android composition remains hardware accelerated.
+                    android.system.Os.setenv("WEBKIT_SKIA_ENABLE_CPU_RENDERING", "1", true)
+                    Log.i("GlassStartup", "Web process: Skia CPU rasterization enabled")
                 }.onFailure { Log.w("GlassStartup", "Cannot configure GStreamer registry scanning", it) }
             }
             loadUpstreamLibraries(context)

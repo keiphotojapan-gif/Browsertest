@@ -55,16 +55,26 @@ class WebKitStartupSmokeTest {
             }
             ready
         }
-        val done = CountDownLatch(1)
-        val ok = AtomicBoolean(false)
-        instrumentation.runOnMainSync {
-            checkNotNull(webKit(compose.activity.window.decorView)).evaluateJavascript(
-                "document.body.innerText.includes('Example Domain')", { value ->
-                    ok.set(value?.contains("true") == true); done.countDown()
-                })
-        }
-        assertTrue("Live HTTPS DOM response timed out", done.await(10L, TimeUnit.SECONDS))
-        assertTrue("Live HTTPS page did not render real content", ok.get())
+        // Load completion/title may precede DOM availability. Check actual
+        // remote text in a bounded retry loop, never substitute loadHtml.
+        val deadline = android.os.SystemClock.elapsedRealtime() + 15_000L
+        var body: String? = null
+        do {
+            val done = CountDownLatch(1)
+            val result = java.util.concurrent.atomic.AtomicReference<String?>()
+            instrumentation.runOnMainSync {
+                checkNotNull(webKit(compose.activity.window.decorView)).evaluateJavascript(
+                    "(function(){return document.body ? document.body.textContent : null;})()", { value ->
+                        result.set(value)
+                        done.countDown()
+                    })
+            }
+            if (done.await(3L, TimeUnit.SECONDS)) body = result.get()
+            if (body?.contains("Example Domain", ignoreCase = true) == true) break
+            Thread.sleep(250L)
+        } while (android.os.SystemClock.elapsedRealtime() < deadline)
+        android.util.Log.i("GlassTest", "HTTPS DOM result length=" + (body?.length ?: -1))
+        assertTrue("Live HTTPS page did not render real content", body?.contains("Example Domain", ignoreCase = true) == true)
     }
 
     @Test fun coldStartAndSearchSubmission() {
