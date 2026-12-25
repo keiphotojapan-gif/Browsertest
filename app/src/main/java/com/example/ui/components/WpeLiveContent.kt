@@ -157,6 +157,22 @@ fun WpeLiveContent(
                                     StartupDiagnostics.mark(view.context, "ページ表示済み")
                                 }
                             }
+                            override fun onNavigationFailure(view: WPEView, failedUrl: String,
+                                code: Int, processTerminated: Boolean) {
+                                if (!active(view)) return
+                                // A canceled or superseded navigation must not
+                                // overwrite the active tab. The callback is
+                                // posted by the wrapper after native unwinding.
+                                if (!processTerminated && failedUrl.isNotBlank() &&
+                                    failedUrl.trimEnd('/') != pending.trimEnd('/') &&
+                                    failedUrl.trimEnd('/') != latestUrl.trimEnd('/')) return
+                                viewReady = false
+                                StartupDiagnostics.mark(view.context, if (processTerminated)
+                                    "WebKit content process terminated" else "WebKit navigation failed")
+                                currentError(latestUrl, code, if (processTerminated)
+                                    "WebKitの表示プロセスが停止しました。再読み込みしてください。"
+                                else "ページの読み込みに失敗しました。通信状態を確認してください。")
+                            }
                             override fun onReceivedSslError(view: WPEView,
                                 handler: WPEViewClient.SslErrorHandler, error: SslError) {
                                 handler.cancel()

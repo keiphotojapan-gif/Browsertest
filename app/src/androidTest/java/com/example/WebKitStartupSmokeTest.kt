@@ -41,40 +41,62 @@ class WebKitStartupSmokeTest {
             compose.onAllNodesWithTag("address_bar_pill", useUnmergedTree = true)
                 .fetchSemanticsNodes().isNotEmpty()
         }
-        compose.onNodeWithTag("address_bar_pill", useUnmergedTree = true).performClick()
-        compose.onNodeWithTag("address_search_input", useUnmergedTree = true)
-            .performTextInput("https://example.com/")
-        compose.onNodeWithTag("address_search_input", useUnmergedTree = true).performImeAction()
-        // Unlike the offline fixture test, do not stop or replace this HTTPS load.
-        compose.waitUntil(60_000L) {
-            var ready = false
-            instrumentation.runOnMainSync {
-                val view = webKit(compose.activity.window.decorView)
-                ready = view != null && surfaceReady(view) && view.progress == 100 &&
-                    view.title?.contains("Example Domain", ignoreCase = true) == true
+
+        fun checkRemotePage(target: String, markers: List<String>) {
+            compose.onNodeWithTag("address_bar_pill", useUnmergedTree = true).performClick()
+            compose.onNodeWithTag("address_search_input", useUnmergedTree = true)
+                .performTextReplacement(target)
+            compose.onNodeWithTag("address_search_input", useUnmergedTree = true).performImeAction()
+            val expected = android.net.Uri.parse(target)
+            compose.waitUntil(60_000L) {
+                var ready = false
+                instrumentation.runOnMainSync {
+                    val view = webKit(compose.activity.window.decorView)
+                    val actual = android.net.Uri.parse(view?.url.orEmpty())
+                    ready = view != null && surfaceReady(view) && view.progress == 100 &&
+                        actual.scheme == "https" && actual.host == expected.host &&
+                        actual.path == expected.path
+                }
+                ready
             }
-            ready
+            // Read actual remote DOM, including URL and readyState, not a
+            // synthetic loadHtml fixture or an exact website heading.
+            val deadline = android.os.SystemClock.elapsedRealtime() + 12_000L
+            var last: org.json.JSONObject? = null
+            var success = false
+            do {
+                val done = CountDownLatch(1)
+                val result = java.util.concurrent.atomic.AtomicReference<String?>()
+                instrumentation.runOnMainSync {
+                    checkNotNull(webKit(compose.activity.window.decorView)).evaluateJavascript(
+                        "({href:location.href,ready:document.readyState,title:document.title,text:(document.body?.innerText||'').slice(0,12000)})",
+                        { value -> result.set(value); done.countDown() })
+                }
+                if (done.await(3L, TimeUnit.SECONDS)) {
+                    last = runCatching { org.json.JSONObject(result.get().orEmpty()) }.getOrNull()
+                    val obj = last
+                    if (obj != null) {
+                        val actual = android.net.Uri.parse(obj.optString("href"))
+                        val body = obj.optString("text")
+                        success = actual.scheme == "https" && actual.host == expected.host &&
+                            actual.path == expected.path && obj.optString("ready") == "complete" &&
+                            markers.all { body.contains(it, ignoreCase = true) }
+                        if (success) break
+                    }
+                }
+                Thread.sleep(350L)
+            } while (android.os.SystemClock.elapsedRealtime() < deadline)
+            // These are fixed, public test pages only; never log user browsing.
+            android.util.Log.i("GlassTest", "HTTPS host=" + expected.host +
+                " title=" + last?.optString("title") +
+                " body=" + last?.optString("text")?.take(350) + " success=" + success)
+            assertTrue("Real HTTPS content check failed for " + expected.host, success)
         }
-        // Load completion/title may precede DOM availability. Check actual
-        // remote text in a bounded retry loop, never substitute loadHtml.
-        val deadline = android.os.SystemClock.elapsedRealtime() + 15_000L
-        var body: String? = null
-        do {
-            val done = CountDownLatch(1)
-            val result = java.util.concurrent.atomic.AtomicReference<String?>()
-            instrumentation.runOnMainSync {
-                checkNotNull(webKit(compose.activity.window.decorView)).evaluateJavascript(
-                    "(function(){return document.body ? document.body.textContent : null;})()", { value ->
-                        result.set(value)
-                        done.countDown()
-                    })
-            }
-            if (done.await(3L, TimeUnit.SECONDS)) body = result.get()
-            if (body?.contains("Example Domain", ignoreCase = true) == true) break
-            Thread.sleep(250L)
-        } while (android.os.SystemClock.elapsedRealtime() < deadline)
-        android.util.Log.i("GlassTest", "HTTPS DOM result length=" + (body?.length ?: -1))
-        assertTrue("Live HTTPS page did not render real content", body?.contains("Example Domain", ignoreCase = true) == true)
+        // example.com explicitly discourages relying on it for testing.
+        checkRemotePage("https://www.iana.org/domains/reserved", listOf("example.com", "example.org"))
+        // Verify that the Google search origin can serve real HTTPS content,
+        // without interpreting an anti-bot challenge as search results.
+        checkRemotePage("https://www.google.com/robots.txt", listOf("User-agent:", "Disallow:"))
     }
 
     @Test fun coldStartAndSearchSubmission() {
@@ -89,13 +111,15 @@ class WebKitStartupSmokeTest {
         }
         compose.onNodeWithTag("address_bar_pill", useUnmergedTree = true).performClick()
         compose.onNodeWithTag("address_search_input", useUnmergedTree = true)
-            .performTextInput("https://example.com")
+            .performTextInput("GlassBrowser test query")
         compose.onNodeWithTag("address_search_input", useUnmergedTree = true).performImeAction()
         compose.waitUntil(60_000L) {
             var ready = false
             instrumentation.runOnMainSync {
                 val view = webKit(compose.activity.window.decorView)
-                ready = view != null && surfaceReady(view) && view.originalUrl?.startsWith("https://example.com") == true
+                val requested = android.net.Uri.parse(view?.originalUrl.orEmpty())
+                ready = view != null && surfaceReady(view) && requested.host == "www.google.com" &&
+                    requested.path == "/search" && requested.getQueryParameter("q") == "GlassBrowser test query"
             }
             ready
         }

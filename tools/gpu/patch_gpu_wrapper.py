@@ -127,4 +127,57 @@ patch(p,'        envStrings.add("GST_REGISTRY_REUSE_PLUGIN_SCANNER");',
         envStrings.add("GST_REGISTRY_FORK");
         envStrings.add("no");
         envStrings.add("GST_REGISTRY_REUSE_PLUGIN_SCANNER");''')
+# Report non-cancelled main-frame failures and web-process termination.
+# These were previously not forwarded to the application at all.
+p=runtime/"WKWebView.cpp"
+patch(p,"    static void onEstimatedLoadProgress(WKWebView* wkWebView,",'''    static gboolean onGlassLoadFailed(WKWebView* wkWebView, WebKitLoadEvent,
+        const gchar* uri, GError* error, WebKitWebView*) noexcept
+    {
+        if (!error || g_error_matches(error, WEBKIT_NETWORK_ERROR, WEBKIT_NETWORK_ERROR_CANCELLED)
+            || g_error_matches(error, WEBKIT_POLICY_ERROR, WEBKIT_POLICY_ERROR_FRAME_LOAD_INTERRUPTED_BY_POLICY_CHANGE))
+            return FALSE;
+        auto jUri = JNI::String(uri ? uri : "");
+        callJavaMethod(getJNIPageCache().m_onGlassNavigationFailure, wkWebView->m_webViewJavaInstance.get(),
+            static_cast<jstring>(jUri), static_cast<jint>(error->code), static_cast<jboolean>(JNI_FALSE));
+        return FALSE;
+    }
+
+    static void onGlassWebProcessTerminated(WKWebView* wkWebView,
+        WebKitWebProcessTerminationReason reason, WebKitWebView* webView) noexcept
+    {
+        const auto* uri = webkit_web_view_get_uri(webView);
+        auto jUri = JNI::String(uri ? uri : "");
+        callJavaMethod(getJNIPageCache().m_onGlassNavigationFailure, wkWebView->m_webViewJavaInstance.get(),
+            static_cast<jstring>(jUri), static_cast<jint>(reason), static_cast<jboolean>(JNI_TRUE));
+    }
+
+    static void onEstimatedLoadProgress(WKWebView* wkWebView,''')
+patch(p,"    const JNI::Method<void(jint)> m_onLoadChanged;",
+'''    const JNI::Method<void(jint)> m_onLoadChanged;
+    const JNI::Method<void(jstring, jint, jboolean)> m_onGlassNavigationFailure;''')
+patch(p,'    , m_onLoadChanged(getMethod<void(jint)>("onLoadChanged"))',
+'''    , m_onLoadChanged(getMethod<void(jint)>("onLoadChanged"))
+    , m_onGlassNavigationFailure(getMethod<void(jstring, jint, jboolean)>("onGlassNavigationFailure"))''')
+patch(p,'        g_signal_connect_swapped(m_webView, "load-changed", G_CALLBACK(JNIWKWebViewCache::onLoadChanged), this));',
+'''        g_signal_connect_swapped(m_webView, "load-changed", G_CALLBACK(JNIWKWebViewCache::onLoadChanged), this));
+    m_signalHandlers.push_back(
+        g_signal_connect_swapped(m_webView, "load-failed", G_CALLBACK(JNIWKWebViewCache::onGlassLoadFailed), this));
+    m_signalHandlers.push_back(
+        g_signal_connect_swapped(m_webView, "web-process-terminated", G_CALLBACK(JNIWKWebViewCache::onGlassWebProcessTerminated), this));''')
+p=java/"wpe/WKWebView.java"
+# Post rather than destroying a WPE view inside its native signal handler.
+patch(p,"    @Keep\n    private void onLoadChanged(int loadEvent) {",'''    @Keep
+    private void onGlassNavigationFailure(String url, int code, boolean processTerminated) {
+        wpeView.post(() -> {
+            if (nativePtr != 0 && wpeViewClient != null)
+                wpeViewClient.onNavigationFailure(wpeView, url == null ? "" : url, code, processTerminated);
+        });
+    }
+
+    @Keep
+    private void onLoadChanged(int loadEvent) {''')
+p=java/"wpeview/WPEViewClient.java"
+patch(p,"public class WPEViewClient {",'''public class WPEViewClient {
+    public void onNavigationFailure(@NonNull WPEView view, @NonNull String failedUrl,
+                                    int code, boolean processTerminated) {}''')
 print("Pinned WPE GPU wrapper patched")

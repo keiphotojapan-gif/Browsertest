@@ -13,12 +13,16 @@ run_test() {
   # Each instrumentation invocation starts a fresh process. The cold-start
   # test must not inherit EngineRuntime.nativeReady from another test.
   adb shell am force-stop "$PACKAGE"
+  local status=0
   timeout --kill-after=15s 8m bash gradlew --no-daemon :app:connectedDebugAndroidTest \
     -PglassAbi=x86_64 "-PglassExperimentalGpu=$1" \
-    "-Pandroid.testInstrumentationRunnerArguments.class=$2"
+    "-Pandroid.testInstrumentationRunnerArguments.class=$2" || status=$?
   sleep 2
   mkdir -p "diagnostics/tests/$3"
-  cp -a app/build/outputs/androidTest-results/connected/debug/. "diagnostics/tests/$3/"
+  if [ -d app/build/outputs/androidTest-results/connected/debug ]; then
+    cp -a app/build/outputs/androidTest-results/connected/debug/. "diagnostics/tests/$3/"
+  fi
+  return "$status"
 }
 run_test false com.example.BareWebKitSmokeTest bare
 run_test false 'com.example.WebKitStartupSmokeTest#coldStartAndSearchSubmission' cold-start

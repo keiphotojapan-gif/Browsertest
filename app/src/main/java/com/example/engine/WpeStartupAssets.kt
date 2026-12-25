@@ -18,6 +18,28 @@ object WpeStartupAssets {
     suspend fun prepare(context: Context) = withContext(Dispatchers.IO) {
         lock.withLock {
             val app = context.applicationContext
+            // Stock and locally built WPE libraries can have identical version
+            // strings but incompatible extracted plugins. On the first launch
+            // of this revision, replace only engine-owned extracted assets and
+            // its plugin registry, before any WPE context/service is created.
+            // Never delete browser history, cookies, preferences or site data.
+            val migration = File(app.filesDir, "glass-source-assets-v2")
+            if (!migration.exists()) {
+                android.util.Log.i("GlassStartup", "Refreshing source-built WebKit assets")
+                for (name in listOf("injected-bundles", "mime", "gstreamer-1.0", "fontconfig", "gio")) {
+                    val dir = File(app.filesDir, name)
+                    if (dir.exists() && !dir.deleteRecursively())
+                        throw IOException("Cannot replace engine asset directory: " + name)
+                }
+                for (component in listOf("ui_process", "web_process", "network_process")) {
+                    val marker = File(app.filesDir, WKVersions.versionedAssets(component))
+                    if (marker.exists() && !marker.delete())
+                        throw IOException("Cannot reset engine asset marker")
+                }
+                val registry = File(app.cacheDir, "registry.bin")
+                if (registry.exists() && !registry.delete())
+                    throw IOException("Cannot reset engine plugin registry")
+            }
             val uiVersion = WKVersions.versionedAssets("ui_process")
             if (ServiceUtils.needAssets(app, uiVersion)) {
                 copyTree(app.assets, abiSource(app.assets, "injected-bundles"),
@@ -27,15 +49,17 @@ object WpeStartupAssets {
             }
             // The service performs these extractions on its main looper.
             // Mark only fully successful copies as prepared.
-            stageOptional(app, "web_process") {
+            stageRequired(app, "web_process") {
                 copyTree(app.assets, abiSource(app.assets, "gstreamer-1.0"),
                     File(app.filesDir, "gstreamer-1.0"))
                 copyTree(app.assets, "fontconfig/fonts.conf",
                     File(app.filesDir, "fontconfig/fonts.conf"))
             }
-            stageOptional(app, "network_process") {
+            stageRequired(app, "network_process") {
                 copyTree(app.assets, abiSource(app.assets, "gio"), File(app.filesDir, "gio"))
             }
+            if (!migration.exists() && !migration.createNewFile())
+                throw IOException("Cannot mark completed source asset migration")
         }
     }
 
@@ -49,16 +73,12 @@ object WpeStartupAssets {
         if (ServiceUtils.needAssets(app, version)) throw IOException("Asset marker could not be saved")
     }
 
-    private fun stageOptional(app: Context, component: String, copy: () -> Unit) {
+    private fun stageRequired(app: Context, component: String, copy: () -> Unit) {
         val version = WKVersions.versionedAssets(component)
         if (!ServiceUtils.needAssets(app, version)) return
-        try {
-            copy()
-            complete(app, version)
-            android.util.Log.i("GlassStartup", "Prepared " + component)
-        } catch (e: IOException) {
-            android.util.Log.w("GlassStartup", "Using upstream asset fallback for " + component, e)
-        }
+        copy()
+        complete(app, version)
+        android.util.Log.i("GlassStartup", "Prepared " + component)
     }
 
     private fun copyTree(assets: AssetManager, source: String, target: File) {
