@@ -262,6 +262,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun navigateTo(rawInput: String) {
+        // Local recovery command: no network access, no history entry, no WebKit startup.
+        if (rawInput.trim().trimEnd('/').equals("glass://diagnostics", ignoreCase = true)) {
+            val app = getApplication<Application>()
+            _uiState.update { it.copy(isAddressBarExpanded = false) }
+            app.startActivity(Intent(app, com.example.diagnostics.DiagnosticsActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            return
+        }
         if (_uiState.value.activeTab.group.isPrivate && rawInput != START_PAGE_URL) {
             showToast("WebKitプレビューではプライベートブラウズは未対応です")
             return

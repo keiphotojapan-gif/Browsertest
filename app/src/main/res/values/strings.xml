@@ -25,4 +25,6 @@
     <string name="mode_demo">内蔵ビュー</string>
     <string name="mode_webview">WebView</string>
     <string name="mode_reader">リーダー</string>
+    <string name="shortcut_diagnostics">診断情報</string>
+    <string name="shortcut_diagnostics_long">GlassBrowser 診断情報</string>
 </resources>

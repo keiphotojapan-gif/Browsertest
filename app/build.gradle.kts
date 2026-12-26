@@ -14,8 +14,8 @@ android {
       abiFilters += providers.gradleProperty("glassAbi").orElse("arm64-v8a").get()
     }
     targetSdk = 37
-    versionCode = 21
-    versionName = "5.0.3-webkit-recovery"
+    versionCode = 22
+    versionName = "5.0.4-webkit-diagnostics"
     // The experimental frame tap must not gate page presentation on real devices.
     buildConfigField("boolean", "GLASS_GPU_EXPERIMENTAL", providers.gradleProperty("glassExperimentalGpu").orElse("false").get().toBoolean().toString())
 
@@ -45,6 +45,7 @@ android {
       isCrunchPngs = false
       isMinifyEnabled = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+      testProguardFiles("test-proguard-rules.pro")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = if (providers.gradleProperty("glassPreviewSigning").orNull == "true") {
