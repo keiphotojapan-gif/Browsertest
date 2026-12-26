@@ -32,11 +32,28 @@ run_test false 'com.example.WebKitStartupSmokeTest#liveHttpsNavigationWithoutSyn
 if [ "${GLASS_TEST_EXPERIMENTAL_GPU:-false}" = true ]; then
   run_test true 'com.example.WebKitStartupSmokeTest#coldStartAndSearchSubmission' experimental
 fi
+# Verify a real keyword search in the same minified release configuration
+# that is distributed, not just a debug build or robots.txt.
+adb shell am force-stop "$PACKAGE"
+release_status=0
+timeout --kill-after=15s 8m bash gradlew --no-daemon :app:connectedReleaseAndroidTest \
+  -PglassAbi=x86_64 -PglassPreviewSigning=true -PglassExperimentalGpu=false \
+  -PglassTestBuildType=release \
+  -Pandroid.testInstrumentationRunnerArguments.class=com.example.LiveSearchReleaseSmokeTest || release_status=$?
+mkdir -p diagnostics/tests/release-search
+if [ -d app/build/outputs/androidTest-results/connected/release ]; then
+  cp -a app/build/outputs/androidTest-results/connected/release/. diagnostics/tests/release-search/
+fi
+if [ "$release_status" -ne 0 ]; then exit "$release_status"; fi
 sleep 3
 collect
 # Catch auxiliary process native crashes even when instrumentation says PASS.
 if grep -E 'Fatal signal [0-9]+.*\(:WPE(Web|Network)Process[0-9]*\)' diagnostics/logcat.txt; then
   echo "WebKit auxiliary process native crash detected" >&2
+  exit 1
+fi
+if grep -E 'Fatal signal [0-9]+.*\((com\.aistudio\.glassbrowser\.kxmpzq\.webkit|\.kxmpzq\.webkit)\)' diagnostics/logcat.txt; then
+  echo "Browser main process native crash detected" >&2
   exit 1
 fi
 if grep -E 'ANR in com\.aistudio\.glassbrowser\.kxmpzq\.webkit' diagnostics/logcat.txt; then

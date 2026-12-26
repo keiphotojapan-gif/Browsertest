@@ -70,6 +70,7 @@ android {
     compose = true
     buildConfig = true
   }
+  testBuildType = providers.gradleProperty("glassTestBuildType").orElse("debug").get()
   testOptions { unitTests { isIncludeAndroidResources = true } }
   dependenciesInfo {
     includeInApk = false
